@@ -272,7 +272,7 @@ public class Arm64HostActivity extends Activity {
                 @Override
                 public void run() {
                     try {
-                        final PackageInfo info = McpeApkManager.importApk(Arm64HostActivity.this, uri);
+                        final PackageInfo info = McpeApkManager.importApkFromUri(Arm64HostActivity.this, uri);
                         final String ver = (info != null && info.versionName != null) ? info.versionName : "unknown";
                         HostLogManager.appendJavaLog(Arm64HostActivity.this, "Imported MCPE APK successfully: " + ver);
                         runOnUiThread(new Runnable() {

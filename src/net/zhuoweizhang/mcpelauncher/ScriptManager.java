@@ -101,7 +101,7 @@ public class ScriptManager {
 
 	private static boolean scriptingEnabled = true;
 
-	private static boolean scriptingInitialized = false;
+	public static boolean scriptingInitialized = false;
 
 	public static String screenshotFileName = "";
 
