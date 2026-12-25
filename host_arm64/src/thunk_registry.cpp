@@ -299,6 +299,8 @@ std::string ThunkRegistry::GetThunkName(uint32_t swi) const {
 
 bool ThunkRegistry::DispatchSvc(GuestCpu& cpu, uint32_t swi) {
     ThunkFn fn;
+    std::string dbg_name;
+    const bool trace_w0 = (cpu.TlsAddr() == GuestMemory::kThreadPoolBase && cpu.TotalSvcCalls() <= 40);
     {
         std::lock_guard<std::mutex> lock(registry_mutex_);
         if (swi == 0 || swi >= entries_.size() || !entries_[swi].fn) {
@@ -308,6 +310,12 @@ bool ThunkRegistry::DispatchSvc(GuestCpu& cpu, uint32_t swi) {
             return false;
         }
         fn = entries_[swi].fn;
+        if (trace_w0) dbg_name = entries_[swi].name;
+    }
+    if (trace_w0) {
+        LogInfo("[W0 SVC#%llu] %s(R0=0x%08x R1=0x%08x R2=0x%08x) LR=0x%08x",
+                static_cast<unsigned long long>(cpu.TotalSvcCalls()),
+                dbg_name.c_str(), cpu.Regs()[0], cpu.Regs()[1], cpu.Regs()[2], cpu.Regs()[14]);
     }
     return fn(cpu);
 }

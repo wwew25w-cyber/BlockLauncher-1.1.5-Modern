@@ -21,7 +21,14 @@ void PthreadManager::Shutdown() {
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         for (auto& kv : conds_) {
-            if (kv.second) kv.second->notify_all();
+            if (kv.second) {
+                std::lock_guard<std::mutex> clk(kv.second->mtx);
+                kv.second->seq++;
+                kv.second->cv.notify_all();
+            }
+        }
+        for (auto& kv : mutexes_) {
+            if (kv.second) kv.second->cv.notify_all();
         }
         for (auto& kv : threads_) {
             to_cleanup.push_back(kv.second);
@@ -43,24 +50,60 @@ void PthreadManager::Shutdown() {
     }
 }
 
-std::recursive_mutex* PthreadManager::GetOrCreateMutex(uint32_t guest_addr) {
+PthreadManager::GuestMutex* PthreadManager::GetOrCreateMutex(uint32_t guest_addr, bool force_init, bool recursive) {
     std::lock_guard<std::mutex> lock(state_mutex_);
     auto it = mutexes_.find(guest_addr);
-    if (it != mutexes_.end()) return it->second.get();
-    auto m = std::make_unique<std::recursive_mutex>();
+    if (it != mutexes_.end()) {
+        if (force_init) {
+            std::lock_guard<std::mutex> mlk(it->second->internal_mtx);
+            it->second->is_recursive = recursive;
+            it->second->owner_tls = 0;
+            it->second->owner_lr = 0;
+            it->second->lock_count = 0;
+        }
+        return it->second.get();
+    }
+    auto m = std::make_unique<GuestMutex>();
+    if (force_init) {
+        m->is_recursive = recursive;
+    } else if (memory_.IsMapped(guest_addr)) {
+        // Android Bionic PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP == 0x4000
+        uint32_t raw = memory_.Read32(guest_addr);
+        if ((raw & 0xC000u) == 0x4000u) {
+            m->is_recursive = true;
+        }
+    }
     auto* ptr = m.get();
     mutexes_[guest_addr] = std::move(m);
     return ptr;
 }
 
-std::condition_variable_any* PthreadManager::GetOrCreateCond(uint32_t guest_addr) {
+PthreadManager::GuestCond* PthreadManager::GetOrCreateCond(uint32_t guest_addr) {
     std::lock_guard<std::mutex> lock(state_mutex_);
     auto it = conds_.find(guest_addr);
     if (it != conds_.end()) return it->second.get();
-    auto cv = std::make_unique<std::condition_variable_any>();
+    auto cv = std::make_unique<GuestCond>();
     auto* ptr = cv.get();
     conds_[guest_addr] = std::move(cv);
     return ptr;
+}
+
+void PthreadManager::LogWatchdogSnapshot() {
+    std::lock_guard<std::mutex> slk(state_mutex_);
+    for (const auto& kv : threads_) {
+        auto& wt = kv.second;
+        if (wt && wt->cpu && !wt->finished) {
+            uint32_t swi = wt->cpu->LastSvcSwi();
+            std::string sname = thunks_.GetThunkName(swi);
+            LogWarn("[WATCHDOG]   Worker tid=0x%08x svcs=%llu last_svc='%s' PC=0x%08x LR=0x%08x SP=0x%08x",
+                    wt->tid,
+                    static_cast<unsigned long long>(wt->cpu->TotalSvcCalls()),
+                    sname.c_str(),
+                    wt->cpu->LastSvcPc(),
+                    wt->cpu->LastSvcLr(),
+                    wt->cpu->LastSvcSp());
+        }
+    }
 }
 
 void PthreadManager::RegisterThunks() {
@@ -68,7 +111,15 @@ void PthreadManager::RegisterThunks() {
 
     // ===== Mutexes =====
     thunks_.RegisterThunk("pthread_mutex_init", [this](GuestCpu& cpu) {
-        if (cpu.Regs()[0]) GetOrCreateMutex(cpu.Regs()[0]);
+        uint32_t mtx_addr = cpu.Regs()[0];
+        uint32_t attr_addr = cpu.Regs()[1];
+        bool rec = false;
+        if (attr_addr && cpu.Memory().IsMapped(attr_addr)) {
+            uint32_t attr_val = cpu.Memory().Read32(attr_addr);
+            // Android Bionic PTHREAD_MUTEX_RECURSIVE == 1
+            rec = (attr_val == 1u);
+        }
+        if (mtx_addr) GetOrCreateMutex(mtx_addr, true, rec);
         cpu.Regs()[0] = 0;
         return true;
     });
@@ -79,24 +130,87 @@ void PthreadManager::RegisterThunks() {
         return true;
     });
     thunks_.RegisterThunk("pthread_mutex_lock", [this](GuestCpu& cpu) {
-        if (cpu.Regs()[0]) GetOrCreateMutex(cpu.Regs()[0])->lock();
+        uint32_t mtx_addr = cpu.Regs()[0];
+        if (!mtx_addr) { cpu.Regs()[0] = 0; return true; }
+        GuestMutex* gm = GetOrCreateMutex(mtx_addr);
+        uint32_t my_tls = cpu.TlsAddr();
+        uint32_t my_lr = cpu.Regs()[14];
+
+        std::unique_lock<std::mutex> lk(gm->internal_mtx);
+        if (gm->lock_count > 0 && gm->owner_tls == my_tls && gm->is_recursive) {
+            gm->lock_count++;
+            cpu.Regs()[0] = 0;
+            return true;
+        }
+        int waited = 0;
+        while (gm->lock_count > 0 && !shutting_down_.load()) {
+            auto st = gm->cv.wait_for(lk, std::chrono::milliseconds(1000));
+            if (st == std::cv_status::timeout && gm->lock_count > 0) {
+                waited++;
+                if (waited <= 3) {
+                    LogWarn("[WATCHDOG] pthread_mutex_lock(mtx=0x%08x) on tls=0x%08x (LR=0x%08x) BLOCKED %dms! "
+                            "Owned by tls=0x%08x (owner_LR=0x%08x count=%d rec=%d)",
+                            mtx_addr, my_tls, my_lr, waited * 1000,
+                            gm->owner_tls, gm->owner_lr, gm->lock_count, gm->is_recursive ? 1 : 0);
+                }
+            }
+        }
+        gm->owner_tls = my_tls;
+        gm->owner_lr = my_lr;
+        gm->lock_count = 1;
         cpu.Regs()[0] = 0;
         return true;
     });
     thunks_.RegisterThunk("pthread_mutex_trylock", [this](GuestCpu& cpu) {
-        if (!cpu.Regs()[0]) { cpu.Regs()[0] = 0; return true; }
-        bool locked = GetOrCreateMutex(cpu.Regs()[0])->try_lock();
-        cpu.Regs()[0] = locked ? 0u : 16u;  // EBUSY = 16
+        uint32_t mtx_addr = cpu.Regs()[0];
+        if (!mtx_addr) { cpu.Regs()[0] = 0; return true; }
+        GuestMutex* gm = GetOrCreateMutex(mtx_addr);
+        uint32_t my_tls = cpu.TlsAddr();
+        std::lock_guard<std::mutex> lk(gm->internal_mtx);
+        if (gm->lock_count == 0) {
+            gm->owner_tls = my_tls;
+            gm->owner_lr = cpu.Regs()[14];
+            gm->lock_count = 1;
+            cpu.Regs()[0] = 0;
+        } else if (gm->owner_tls == my_tls && gm->is_recursive) {
+            gm->lock_count++;
+            cpu.Regs()[0] = 0;
+        } else {
+            cpu.Regs()[0] = 16u;  // EBUSY
+        }
         return true;
     });
     thunks_.RegisterThunk("pthread_mutex_unlock", [this](GuestCpu& cpu) {
-        if (cpu.Regs()[0]) GetOrCreateMutex(cpu.Regs()[0])->unlock();
+        uint32_t mtx_addr = cpu.Regs()[0];
+        if (!mtx_addr) { cpu.Regs()[0] = 0; return true; }
+        GuestMutex* gm = GetOrCreateMutex(mtx_addr);
+        std::lock_guard<std::mutex> lk(gm->internal_mtx);
+        if (gm->lock_count > 0) {
+            if (gm->owner_tls != cpu.TlsAddr()) {
+                LogWarn("[pthread] Cross-thread unlock(mtx=0x%08x) by tls=0x%08x (owner=0x%08x owner_LR=0x%08x)",
+                        mtx_addr, cpu.TlsAddr(), gm->owner_tls, gm->owner_lr);
+            }
+            gm->lock_count--;
+            if (gm->lock_count == 0) {
+                gm->owner_tls = 0;
+                gm->owner_lr = 0;
+                gm->cv.notify_one();
+            }
+        }
         cpu.Regs()[0] = 0;
         return true;
     });
-    thunks_.RegisterThunk("pthread_mutexattr_init", ret_zero);
+    thunks_.RegisterThunk("pthread_mutexattr_init", [](GuestCpu& cpu) {
+        if (cpu.Regs()[0]) cpu.Memory().Write32(cpu.Regs()[0], 0);
+        cpu.Regs()[0] = 0;
+        return true;
+    });
     thunks_.RegisterThunk("pthread_mutexattr_destroy", ret_zero);
-    thunks_.RegisterThunk("pthread_mutexattr_settype", ret_zero);
+    thunks_.RegisterThunk("pthread_mutexattr_settype", [](GuestCpu& cpu) {
+        if (cpu.Regs()[0]) cpu.Memory().Write32(cpu.Regs()[0], cpu.Regs()[1]);
+        cpu.Regs()[0] = 0;
+        return true;
+    });
 
     // ===== Condition Variables =====
     thunks_.RegisterThunk("pthread_cond_init", [this](GuestCpu& cpu) {
@@ -111,64 +225,127 @@ void PthreadManager::RegisterThunks() {
         return true;
     });
     thunks_.RegisterThunk("pthread_cond_signal", [this](GuestCpu& cpu) {
-        if (cpu.Regs()[0]) GetOrCreateCond(cpu.Regs()[0])->notify_one();
+        if (cpu.Regs()[0]) {
+            GuestCond* gc = GetOrCreateCond(cpu.Regs()[0]);
+            {
+                std::lock_guard<std::mutex> clk(gc->mtx);
+                gc->seq++;
+            }
+            gc->cv.notify_one();
+        }
         cpu.Regs()[0] = 0;
         return true;
     });
     thunks_.RegisterThunk("pthread_cond_broadcast", [this](GuestCpu& cpu) {
-        if (cpu.Regs()[0]) GetOrCreateCond(cpu.Regs()[0])->notify_all();
+        if (cpu.Regs()[0]) {
+            GuestCond* gc = GetOrCreateCond(cpu.Regs()[0]);
+            {
+                std::lock_guard<std::mutex> clk(gc->mtx);
+                gc->seq++;
+            }
+            gc->cv.notify_all();
+        }
         cpu.Regs()[0] = 0;
         return true;
     });
     thunks_.RegisterThunk("pthread_cond_wait", [this](GuestCpu& cpu) {
         uint32_t cond_addr = cpu.Regs()[0];
         uint32_t mtx_addr = cpu.Regs()[1];
-        auto* cv = GetOrCreateCond(cond_addr);
-        auto* mtx = GetOrCreateMutex(mtx_addr);
-        std::unique_lock<std::recursive_mutex> lk(*mtx, std::adopt_lock);
-        int wait_cycles = 0;
-        while (!shutting_down_.load()) {
-            auto st = cv->wait_for(lk, std::chrono::milliseconds(1500));
-            if (st != std::cv_status::timeout) break;
-            wait_cycles++;
-            if (wait_cycles <= 3) {
-                LogWarn("[WATCHDOG] pthread_cond_wait(cond=0x%08x mtx=0x%08x) on tls=0x%08x waited %dms (LR=0x%08x)",
-                        cond_addr, mtx_addr, cpu.TlsAddr(), wait_cycles * 1500, cpu.Regs()[14]);
-                std::lock_guard<std::mutex> slk(state_mutex_);
-                for (const auto& kv : threads_) {
-                    auto& wt = kv.second;
-                    if (wt && wt->cpu && !wt->finished) {
-                        uint32_t swi = wt->cpu->LastSvcSwi();
-                        std::string sname = thunks_.GetThunkName(swi);
-                        LogWarn("[WATCHDOG]   Worker tid=0x%08x svcs=%llu last_svc='%s' PC=0x%08x LR=0x%08x SP=0x%08x",
-                                wt->tid,
-                                static_cast<unsigned long long>(wt->cpu->TotalSvcCalls()),
-                                sname.c_str(),
-                                wt->cpu->LastSvcPc(),
-                                wt->cpu->LastSvcLr(),
-                                wt->cpu->LastSvcSp());
+        GuestCond* gc = GetOrCreateCond(cond_addr);
+        GuestMutex* gm = GetOrCreateMutex(mtx_addr);
+        uint32_t my_tls = cpu.TlsAddr();
+        uint32_t my_lr = cpu.Regs()[14];
+
+        uint64_t start_seq = 0;
+        int saved_count = 1;
+        uint32_t saved_lr = my_lr;
+        {
+            std::lock_guard<std::mutex> clk(gc->mtx);
+            start_seq = gc->seq;
+            // Release guest mutex completely while holding gc->mtx so signal cannot be missed!
+            std::lock_guard<std::mutex> mlk(gm->internal_mtx);
+            if (gm->lock_count > 0) {
+                saved_count = gm->lock_count;
+                saved_lr = gm->owner_lr;
+            }
+            gm->lock_count = 0;
+            gm->owner_tls = 0;
+            gm->owner_lr = 0;
+            gm->cv.notify_one();
+        }
+
+        {
+            std::unique_lock<std::mutex> clk(gc->mtx);
+            int wait_cycles = 0;
+            while (gc->seq == start_seq && !shutting_down_.load()) {
+                auto st = gc->cv.wait_for(clk, std::chrono::milliseconds(1500));
+                if (st == std::cv_status::timeout && gc->seq == start_seq) {
+                    wait_cycles++;
+                    if (wait_cycles <= 3) {
+                        LogWarn("[WATCHDOG] pthread_cond_wait(cond=0x%08x mtx=0x%08x) on tls=0x%08x waited %dms (LR=0x%08x)",
+                                cond_addr, mtx_addr, my_tls, wait_cycles * 1500, my_lr);
+                        LogWatchdogSnapshot();
                     }
                 }
             }
         }
-        lk.release();
+
+        // Re-acquire guest mutex before returning
+        {
+            std::unique_lock<std::mutex> mlk(gm->internal_mtx);
+            gm->cv.wait(mlk, [&]() { return gm->lock_count == 0 || shutting_down_.load(); });
+            gm->owner_tls = my_tls;
+            gm->owner_lr = saved_lr;
+            gm->lock_count = saved_count;
+        }
         cpu.Regs()[0] = 0;
         return true;
     });
     thunks_.RegisterThunk("pthread_cond_timedwait", [this](GuestCpu& cpu) {
-        auto* cv = GetOrCreateCond(cpu.Regs()[0]);
-        auto* mtx = GetOrCreateMutex(cpu.Regs()[1]);
+        GuestCond* gc = GetOrCreateCond(cpu.Regs()[0]);
+        GuestMutex* gm = GetOrCreateMutex(cpu.Regs()[1]);
         uint32_t ts_addr = cpu.Regs()[2];
         int64_t sec = ts_addr ? static_cast<int32_t>(cpu.Memory().Read32(ts_addr)) : 0;
         int64_t nsec = ts_addr ? static_cast<int32_t>(cpu.Memory().Read32(ts_addr + 4)) : 0;
         auto dur = std::chrono::duration_cast<std::chrono::system_clock::duration>(
             std::chrono::seconds(sec) + std::chrono::nanoseconds(nsec));
         auto target = std::chrono::system_clock::time_point(dur);
+        uint32_t my_tls = cpu.TlsAddr();
 
-        std::unique_lock<std::recursive_mutex> lk(*mtx, std::adopt_lock);
-        auto st = cv->wait_until(lk, target);
-        lk.release();
-        cpu.Regs()[0] = (st == std::cv_status::timeout) ? 110u : 0u;  // ETIMEDOUT = 110
+        uint64_t start_seq = 0;
+        int saved_count = 1;
+        uint32_t saved_lr = cpu.Regs()[14];
+        {
+            std::lock_guard<std::mutex> clk(gc->mtx);
+            start_seq = gc->seq;
+            std::lock_guard<std::mutex> mlk(gm->internal_mtx);
+            if (gm->lock_count > 0) {
+                saved_count = gm->lock_count;
+                saved_lr = gm->owner_lr;
+            }
+            gm->lock_count = 0;
+            gm->owner_tls = 0;
+            gm->owner_lr = 0;
+            gm->cv.notify_one();
+        }
+
+        bool timed_out = false;
+        {
+            std::unique_lock<std::mutex> clk(gc->mtx);
+            bool woken = gc->cv.wait_until(clk, target, [&]() {
+                return gc->seq != start_seq || shutting_down_.load();
+            });
+            timed_out = !woken;
+        }
+
+        {
+            std::unique_lock<std::mutex> mlk(gm->internal_mtx);
+            gm->cv.wait(mlk, [&]() { return gm->lock_count == 0 || shutting_down_.load(); });
+            gm->owner_tls = my_tls;
+            gm->owner_lr = saved_lr;
+            gm->lock_count = saved_count;
+        }
+        cpu.Regs()[0] = timed_out ? 110u : 0u;  // ETIMEDOUT = 110
         return true;
     });
 
@@ -207,11 +384,11 @@ void PthreadManager::RegisterThunks() {
         cpu.Regs()[0] = (cpu.Regs()[0] == cpu.Regs()[1]) ? 1u : 0u;
         return true;
     });
-    thunks_.RegisterThunk("pthread_once", [this](GuestCpu& cpu) {
+    thunks_.RegisterThunk("pthread_once", [](GuestCpu& cpu) {
         uint32_t once_ctrl = cpu.Regs()[0];
         uint32_t init_fn = cpu.Regs()[1];
-        auto* mtx = GetOrCreateMutex(once_ctrl ^ 0x5A5A5A5Au);
-        std::lock_guard<std::recursive_mutex> lk(*mtx);
+        static std::recursive_mutex once_mtx;
+        std::lock_guard<std::recursive_mutex> lk(once_mtx);
         if (cpu.Memory().Read32(once_ctrl) == 0) {
             cpu.Memory().Write32(once_ctrl, 1u);
             if (init_fn != 0) {

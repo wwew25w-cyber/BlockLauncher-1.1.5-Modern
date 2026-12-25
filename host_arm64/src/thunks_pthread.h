@@ -35,6 +35,21 @@ public:
     void Shutdown();
 
 private:
+    struct GuestMutex {
+        std::mutex internal_mtx;
+        std::condition_variable cv;
+        bool is_recursive = false;
+        uint32_t owner_tls = 0;
+        uint32_t owner_lr = 0;
+        int lock_count = 0;
+    };
+
+    struct GuestCond {
+        std::mutex mtx;
+        std::condition_variable cv;
+        uint64_t seq = 0;
+    };
+
     struct WorkerThread {
         uint32_t tid = 0;
         std::thread thread;
@@ -47,16 +62,17 @@ private:
         GuestCpu* cpu = nullptr;
     };
 
-    std::recursive_mutex* GetOrCreateMutex(uint32_t guest_addr);
-    std::condition_variable_any* GetOrCreateCond(uint32_t guest_addr);
+    GuestMutex* GetOrCreateMutex(uint32_t guest_addr, bool force_init = false, bool recursive = false);
+    GuestCond* GetOrCreateCond(uint32_t guest_addr);
+    void LogWatchdogSnapshot();
 
     GuestMemory& memory_;
     ThunkRegistry& thunks_;
     std::shared_ptr<Dynarmic::ExclusiveMonitor> shared_monitor_;
 
     std::mutex state_mutex_;
-    std::unordered_map<uint32_t, std::unique_ptr<std::recursive_mutex>> mutexes_;
-    std::unordered_map<uint32_t, std::unique_ptr<std::condition_variable_any>> conds_;
+    std::unordered_map<uint32_t, std::unique_ptr<GuestMutex>> mutexes_;
+    std::unordered_map<uint32_t, std::unique_ptr<GuestCond>> conds_;
     std::unordered_map<uint32_t, std::shared_ptr<WorkerThread>> threads_;
 
     // Per-thread pthread_key_t values keyed by (tls_addr, key)
