@@ -10,8 +10,8 @@ android {
         applicationId "net.zhuoweizhang.mcpelauncher.modern"
         minSdk 26
         targetSdk 33
-        versionCode 11523
-        versionName "1.16.5-arm64-stage5.2.1"
+        versionCode 11524
+        versionName "1.16.5-arm64-stage5.3"
 
         ndk {
             abiFilters 'arm64-v8a'

@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "dynarmic/interface/A32/a32.h"
@@ -100,10 +102,12 @@ private:
     struct JitSlot {
         std::unique_ptr<Callbacks> callbacks;
         std::unique_ptr<Dynarmic::A32::Jit> jit;
-        bool in_use = false;
+        std::atomic<bool> in_use{false};
     };
 
     JitSlot* AcquireSlot();
+    void FlushPendingCacheInvalidations();
+    bool HasPendingCacheInvalidations();
 
     GuestMemory& memory_;
     SvcHandler svc_handler_;
@@ -121,6 +125,8 @@ private:
     std::string last_error_;
     bool returned_cleanly_ = false;
     uint32_t pending_sigill_handler_ = 0;
+    std::mutex cache_inv_mtx_;
+    std::vector<std::pair<uint32_t, size_t>> pending_inv_;
     std::atomic<uint64_t> total_svc_calls_{0};
     std::atomic<uint32_t> last_svc_swi_{0};
     std::atomic<uint32_t> last_svc_pc_{0};

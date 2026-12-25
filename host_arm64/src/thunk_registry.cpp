@@ -440,6 +440,49 @@ void ThunkRegistry::RegisterCoreAndroidThunks() {
         LogInfo("[guest syslog] %s", msg.c_str());
         return true;
     });
+    RegisterThunk("prctl", [](GuestCpu& cpu) {
+        cpu.Regs()[0] = 0;
+        return true;
+    });
+    RegisterThunk("ptrace", [](GuestCpu& cpu) {
+        cpu.Regs()[0] = static_cast<uint32_t>(-1);
+        return true;
+    });
+    RegisterThunk("__gnu_Unwind_Find_exidx", [](GuestCpu& cpu) {
+        if (cpu.Regs()[1]) cpu.Memory().Write32(cpu.Regs()[1], 0);
+        cpu.Regs()[0] = 0;
+        return true;
+    });
+    RegisterThunk("bsearch", [](GuestCpu& cpu) {
+        uint32_t key = cpu.Regs()[0];
+        uint32_t base = cpu.Regs()[1];
+        uint32_t nmemb = cpu.Regs()[2];
+        uint32_t size = cpu.Regs()[3];
+        uint32_t compar = cpu.Memory().Read32(cpu.Regs()[13]);
+        if (!base || !nmemb || !size || !compar) {
+            cpu.Regs()[0] = 0;
+            return true;
+        }
+        uint32_t lo = 0, hi = nmemb;
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2;
+            uint32_t elem = base + mid * size;
+            auto r = cpu.CallGuestFunction(compar, key, elem);
+            if (!r.ok) {
+                cpu.Regs()[0] = 0;
+                return false;
+            }
+            int32_t cmp = static_cast<int32_t>(r.r0);
+            if (cmp == 0) {
+                cpu.Regs()[0] = elem;
+                return true;
+            }
+            if (cmp < 0) hi = mid;
+            else lo = mid + 1;
+        }
+        cpu.Regs()[0] = 0;
+        return true;
+    });
 
     // ===== Memory Operations =====
     auto memcpy_fn = [](GuestCpu& cpu) {

@@ -347,16 +347,43 @@ GuestCpu::GuestCpu(GuestMemory& memory,
 GuestCpu::~GuestCpu() = default;
 
 void GuestCpu::InvalidateCacheRange(uint32_t vaddr, size_t size) {
+    {
+        std::lock_guard<std::mutex> lk(cache_inv_mtx_);
+        pending_inv_.emplace_back(vaddr, size ? size : 0x1000u);
+    }
+    for (auto& s : slots_) {
+        if (s.in_use.load(std::memory_order_acquire) && s.jit) {
+            s.jit->HaltExecution(Dynarmic::HaltReason::UserDefined3);
+        }
+    }
+}
+
+bool GuestCpu::HasPendingCacheInvalidations() {
+    std::lock_guard<std::mutex> lk(cache_inv_mtx_);
+    return !pending_inv_.empty();
+}
+
+void GuestCpu::FlushPendingCacheInvalidations() {
+    std::vector<std::pair<uint32_t, size_t>> items;
+    {
+        std::lock_guard<std::mutex> lk(cache_inv_mtx_);
+        items.swap(pending_inv_);
+    }
+    if (items.empty()) return;
     for (auto& s : slots_) {
         if (s.jit) {
-            s.jit->InvalidateCacheRange(vaddr, size);
+            for (const auto& entry : items) {
+                s.jit->InvalidateCacheRange(entry.first, entry.second);
+            }
+            s.jit->ClearHalt(Dynarmic::HaltReason::CacheInvalidation);
+            s.jit->ClearHalt(Dynarmic::HaltReason::UserDefined3);
         }
     }
 }
 
 GuestCpu::JitSlot* GuestCpu::AcquireSlot() {
     for (size_t i = 0; i < kMaxNestingDepth; ++i) {
-        if (!slots_[i].in_use) {
+        if (!slots_[i].in_use.load(std::memory_order_acquire)) {
             if (!slots_[i].jit) {
                 slots_[i].callbacks = std::make_unique<Callbacks>(*this, slots_[i]);
                 Dynarmic::A32::UserConfig cfg{};
@@ -381,7 +408,7 @@ GuestCpu::JitSlot* GuestCpu::AcquireSlot() {
                 }
                 slots_[i].jit = std::make_unique<Dynarmic::A32::Jit>(cfg);
             }
-            slots_[i].in_use = true;
+            slots_[i].in_use.store(true, std::memory_order_release);
             return &slots_[i];
         }
     }
@@ -433,8 +460,12 @@ GuestCallResult GuestCpu::CallGuestFunctionArgs(uint32_t fn_addr,
     returned_cleanly_ = false;
     pending_sigill_handler_ = 0;
 
+    // Flush any cache invalidations queued while this CPU was idle before entering Run()
+    FlushPendingCacheInvalidations();
+
     auto& jit = *slot->jit;
     jit.Reset();
+    jit.ClearHalt(static_cast<Dynarmic::HaltReason>(0xFFFFFFFFu));
     const bool is_thumb = (fn_addr & 1u) != 0;
     jit.SetCpsr(is_thumb ? 0x00000030u : 0x00000010u);
     jit.SetFpscr(0);
@@ -448,8 +479,11 @@ GuestCallResult GuestCpu::CallGuestFunctionArgs(uint32_t fn_addr,
     regs[15] = fn_addr & ~1u;
 
     while (true) {
-        jit.Run();
-        if (pending_sigill_handler_ != 0 && last_error_.empty() && !returned_cleanly_) {
+        Dynarmic::HaltReason hr = jit.Run();
+        if (returned_cleanly_ || !last_error_.empty()) {
+            break;
+        }
+        if (pending_sigill_handler_ != 0) {
             uint32_t handler = pending_sigill_handler_;
             pending_sigill_handler_ = 0;
             jit.ClearHalt(Dynarmic::HaltReason::UserDefined2);
@@ -460,6 +494,22 @@ GuestCallResult GuestCpu::CallGuestFunctionArgs(uint32_t fn_addr,
             jit.SetCpsr((handler & 1u) ? 0x00000030u : 0x00000010u);
             continue;
         }
+        uint32_t hr_bits = static_cast<uint32_t>(hr);
+        const bool cache_inv_halt =
+            HasPendingCacheInvalidations() ||
+            (hr_bits & static_cast<uint32_t>(Dynarmic::HaltReason::UserDefined3)) != 0 ||
+            (hr_bits & static_cast<uint32_t>(Dynarmic::HaltReason::CacheInvalidation)) != 0;
+        if (cache_inv_halt) {
+            FlushPendingCacheInvalidations();
+            jit.ClearHalt(hr);
+            continue;
+        }
+        char buf[160];
+        snprintf(buf, sizeof(buf),
+                 "Unexpected Dynarmic HaltReason=0x%08x at PC=0x%08x LR=0x%08x SP=0x%08x",
+                 hr_bits, jit.Regs()[15], jit.Regs()[14], jit.Regs()[13]);
+        last_error_ = buf;
+        LogError("GuestCpu HALT: %s", buf);
         break;
     }
 
@@ -468,7 +518,7 @@ GuestCallResult GuestCpu::CallGuestFunctionArgs(uint32_t fn_addr,
     res.ok = returned_cleanly_ && last_error_.empty();
     res.error = last_error_;
 
-    slot->in_use = false;
+    slot->in_use.store(false, std::memory_order_release);
     active_slot_ = prev_slot;
     current_sp_ = prev_sp;
     tl_current_cpu = prev_tl;
