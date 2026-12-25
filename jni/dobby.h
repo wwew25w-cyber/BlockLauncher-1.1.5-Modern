@@ -59,20 +59,7 @@ struct link_map_t {
   link_map_t* l_prev;
 };
 
-// Values for r_debug->state
-enum {
-  RT_CONSISTENT,
-  RT_ADD,
-  RT_DELETE
-};
-
-struct r_debug {
-  int32_t r_version;
-  link_map_t* r_map;
-  void (*r_brk)(void);
-  int32_t r_state;
-  uintptr_t r_ldbase;
-};
+// r_debug and RT_* are already defined in <link.h> in NDK r16b+
 
 #define FLAG_LINKED     0x00000001
 #define FLAG_EXE        0x00000004 // The main executable
