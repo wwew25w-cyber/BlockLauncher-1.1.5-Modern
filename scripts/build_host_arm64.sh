@@ -67,6 +67,7 @@ cmake -S "$ROOT_DIR/host_arm64" -B "$BUILD_DIR" -G Ninja \
     -DDYNARMIC_DIR="$DYNARMIC_DIR" \
     -DBoost_DIR="$BOOST_STAGE/cmake" \
     -DBoost_NO_BOOST_CMAKE=OFF \
+    -DCMAKE_CXX_FLAGS="-include stdlib.h" \
     -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384"
 
 echo "=== Building libblhost.so ==="
