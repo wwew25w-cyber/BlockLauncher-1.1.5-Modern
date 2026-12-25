@@ -1625,8 +1625,28 @@ public class MainActivity extends NativeActivity {
 
 	public void showKeyboardView() {
 		Log.i(TAG, "Show keyboard view");
-		InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-		imm.showSoftInput(getWindow().getDecorView(), InputMethodManager.SHOW_FORCED);
+		final View target = (hiddenTextView != null && hiddenTextView.getWindowToken() != null)
+				? hiddenTextView
+				: getWindow().getDecorView();
+		target.post(new Runnable() {
+			@Override
+			public void run() {
+				target.requestFocus();
+				InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+				if (imm != null) {
+					imm.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT);
+				}
+				if (Build.VERSION.SDK_INT >= 30) {
+					try {
+						android.view.WindowInsetsController wic = target.getWindowInsetsController();
+						if (wic == null) wic = getWindow().getInsetsController();
+						if (wic != null) {
+							wic.show(android.view.WindowInsets.Type.ime());
+						}
+					} catch (Throwable ignored) {}
+				}
+			}
+		});
 	}
 
 	// added in 0.7.3
@@ -1685,15 +1705,22 @@ public class MainActivity extends NativeActivity {
 		this.showKeyboard(mystr, maxLength, mybool, false);
 	}
 	public void showKeyboard(final String mystr, final int maxLength, final boolean mybool, final boolean mybool2) {
+		this.showKeyboard(mystr, maxLength, mybool, mybool2, false);
+	}
+	public void showKeyboard(final String mystr, final int maxLength, final boolean mybool, final boolean mybool2, final boolean mybool3) {
 		if (BuildConfig.DEBUG)
-			Log.i(TAG, "Show keyboard: " + mystr + ":" + maxLength + ":" + mybool + ":" + mybool2);
-		if (useLegacyKeyboardInput()) {
+			Log.i(TAG, "Show keyboard: " + mystr + ":" + maxLength + ":" + mybool + ":" + mybool2 + ":" + mybool3);
+		if (arm64HostMode) {
+			net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
+					"showKeyboard(len=" + (mystr != null ? mystr.length() : 0) + ", max=" + maxLength + ")");
+		}
+		if (useLegacyKeyboardInput() && !arm64HostMode) {
 			showKeyboardView();
 			return;
 		}
 		this.runOnUiThread(new Runnable() {
 			public void run() {
-				showHiddenTextbox(mystr, maxLength, mybool);
+				showHiddenTextbox(mystr != null ? mystr : "", maxLength, mybool);
 			}
 		});
 	}
@@ -1701,7 +1728,7 @@ public class MainActivity extends NativeActivity {
 	public void hideKeyboard() {
 		if (BuildConfig.DEBUG)
 			Log.i(TAG, "Hide keyboard");
-		if (useLegacyKeyboardInput()) {
+		if (useLegacyKeyboardInput() && !arm64HostMode) {
 			hideKeyboardView();
 			return;
 		}
@@ -1739,6 +1766,55 @@ public class MainActivity extends NativeActivity {
 
 	public void showHiddenTextbox(String text, int maxLength, boolean dismissAfterOneLine) {
 		int IME_FLAG_NO_FULLSCREEN = 0x02000000;
+		if (arm64HostMode) {
+			if (hiddenTextView == null) {
+				EditText et = new EditText(this);
+				PopupTextWatcher whoWatchesTheWatcher = new PopupTextWatcher();
+				et.addTextChangedListener(whoWatchesTheWatcher);
+				et.setOnEditorActionListener(whoWatchesTheWatcher);
+				et.setSingleLine(true);
+				et.setImeOptions(EditorInfo.IME_ACTION_DONE
+						| EditorInfo.IME_FLAG_NO_EXTRACT_UI | IME_FLAG_NO_FULLSCREEN);
+				et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+				et.setFocusable(true);
+				et.setFocusableInTouchMode(true);
+				et.setBackgroundColor(0x00000000);
+				et.setTextColor(0x00000000);
+				et.setCursorVisible(false);
+				et.setAlpha(0.01f);
+				hiddenTextView = et;
+				addContentView(et, new ViewGroup.LayoutParams(2, 2));
+			}
+			hiddenTextView.setVisibility(View.VISIBLE);
+			hiddenTextView.setText(text);
+			if (hiddenTextView.getText() instanceof Spannable) {
+				Selection.setSelection((Spannable) hiddenTextView.getText(), text.length());
+			}
+			this.hiddenTextDismissAfterOneLine = dismissAfterOneLine;
+			hiddenTextView.requestFocus();
+			hiddenTextView.postDelayed(new Runnable() {
+				@Override
+				public void run() {
+					if (hiddenTextView == null) return;
+					hiddenTextView.requestFocus();
+					InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+					if (imm != null) {
+						imm.showSoftInput(hiddenTextView, InputMethodManager.SHOW_IMPLICIT);
+					}
+					if (Build.VERSION.SDK_INT >= 30) {
+						try {
+							android.view.WindowInsetsController wic = hiddenTextView.getWindowInsetsController();
+							if (wic == null) wic = getWindow().getInsetsController();
+							if (wic != null) {
+								wic.show(android.view.WindowInsets.Type.ime());
+							}
+						} catch (Throwable ignored) {}
+					}
+				}
+			}, 60);
+			return;
+		}
+
 		boolean commandHistory = isCommandHistoryEnabled();
 		if (hiddenTextWindow == null) {
 			if (commandHistory) {
@@ -1784,15 +1860,6 @@ public class MainActivity extends NativeActivity {
 			hiddenTextWindow.setClippingEnabled(false);
 			hiddenTextWindow.setTouchable(commandHistory);
 			hiddenTextWindow.setOutsideTouchable(true);
-			// These flags were taken from a dumpsys window output of Mojang's
-			// window
-			/*
-			hiddenTextWindow.setOnDismissListener(new PopupWindow.OnDismissListener() {
-				public void onDismiss() {
-					nativeBackPressed();
-				}
-			});
-			*/
 		}
 
 		if (commandHistory) {
@@ -1817,6 +1884,24 @@ public class MainActivity extends NativeActivity {
 	}
 
 	public void dismissHiddenTextbox() {
+		if (arm64HostMode) {
+			if (hiddenTextView != null) {
+				InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+				if (imm != null && hiddenTextView.getWindowToken() != null) {
+					imm.hideSoftInputFromWindow(hiddenTextView.getWindowToken(), 0);
+				}
+				hiddenTextView.clearFocus();
+				hiddenTextView.setVisibility(View.GONE);
+			}
+			if (Build.VERSION.SDK_INT >= 30) {
+				try {
+					android.view.WindowInsetsController wic = getWindow().getInsetsController();
+					if (wic != null) wic.hide(android.view.WindowInsets.Type.ime());
+				} catch (Throwable ignored) {}
+			}
+			touchImmersiveMode();
+			return;
+		}
 		if (hiddenTextWindow == null)
 			return;
 		hiddenTextWindow.dismiss();
