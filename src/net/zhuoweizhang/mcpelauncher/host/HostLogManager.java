@@ -125,9 +125,42 @@ public final class HostLogManager {
         return sb.toString();
     }
 
+    public static File getNativeLogFile(Context context) {
+        return new File(getLogDir(context), "bl_host.log");
+    }
+
+    public static String readExitReasons(Context context) {
+        if (Build.VERSION.SDK_INT < 30) return "";
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager)
+                    context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return "";
+            java.util.List<android.app.ApplicationExitInfo> infos =
+                    am.getHistoricalProcessExitReasons(context.getPackageName(), 0, 3);
+            if (infos == null || infos.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder();
+            sb.append("=== Android Process Exit History (last 3) ===\n");
+            SimpleDateFormat sdf = new SimpleDateFormat("HH:mm:ss", Locale.US);
+            for (android.app.ApplicationExitInfo info : infos) {
+                sb.append("  ").append(sdf.format(new Date(info.getTimestamp())))
+                  .append(" reason=").append(info.getReason())
+                  .append(" status=").append(info.getStatus())
+                  .append(" desc=").append(info.getDescription()).append("\n");
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "=== Exit History Error: " + t + " ===\n";
+        }
+    }
+
     public static String buildFullReport(Context context, String lastSelfTestOutput) {
         StringBuilder sb = new StringBuilder();
         sb.append(buildDeviceHeader(context)).append("\n");
+
+        String exitReasons = readExitReasons(context);
+        if (!exitReasons.isEmpty()) {
+            sb.append(exitReasons).append("\n");
+        }
 
         String crash = readLastCrash(context);
         if (!crash.isEmpty()) {
@@ -138,12 +171,18 @@ public final class HostLogManager {
             sb.append(lastSelfTestOutput).append("\n");
         }
 
-        String nativeLog = NativeHostBridge.getLogSnapshotSafe();
-        if (!nativeLog.isEmpty()) {
-            sb.append("=== Native Host Log ===\n").append(nativeLog).append("\n");
+        String diskNativeLog = readFileTail(getNativeLogFile(context), 250);
+        if (!diskNativeLog.isEmpty()) {
+            sb.append("=== Native Host Log (persisted bl_host.log tail) ===\n")
+              .append(diskNativeLog).append("\n");
+        } else {
+            String nativeLog = NativeHostBridge.getLogSnapshotSafe();
+            if (!nativeLog.isEmpty()) {
+                sb.append("=== Native Host Log ===\n").append(nativeLog).append("\n");
+            }
         }
 
-        String javaLog = readFile(getJavaLogFile(context));
+        String javaLog = readFileTail(getJavaLogFile(context), 120);
         if (!javaLog.isEmpty()) {
             sb.append("=== Java Host Log ===\n").append(javaLog).append("\n");
         }
@@ -172,6 +211,26 @@ public final class HostLogManager {
             }
         } catch (Throwable e) {
             sb.append("[Failed to read ").append(file.getName()).append(": ").append(e).append("]\n");
+        }
+        return sb.toString();
+    }
+
+    private static String readFileTail(File file, int maxLines) {
+        if (!file.isFile()) return "";
+        java.util.ArrayDeque<String> ring = new java.util.ArrayDeque<String>(maxLines + 1);
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (ring.size() >= maxLines) ring.removeFirst();
+                ring.addLast(line);
+            }
+        } catch (Throwable e) {
+            return "[Failed to read " + file.getName() + ": " + e + "]\n";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String s : ring) {
+            sb.append(s).append("\n");
         }
         return sb.toString();
     }

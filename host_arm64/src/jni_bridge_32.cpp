@@ -108,6 +108,19 @@ JniBridge32::~JniBridge32() {
     }
 }
 
+namespace {
+struct ThreadJniAutoDetach {
+    JavaVM* vm = nullptr;
+    ~ThreadJniAutoDetach() {
+        if (vm) {
+            vm->DetachCurrentThread();
+            vm = nullptr;
+        }
+    }
+};
+thread_local ThreadJniAutoDetach tl_jni_auto_detach;
+}  // namespace
+
 JNIEnv* JniBridge32::GetHostEnv() {
     if (!vm64_) return nullptr;
     JNIEnv* env = nullptr;
@@ -116,6 +129,7 @@ JNIEnv* JniBridge32::GetHostEnv() {
         if (vm64_->AttachCurrentThread(&env, nullptr) != JNI_OK) {
             return nullptr;
         }
+        tl_jni_auto_detach.vm = vm64_;
     }
     return env;
 }
@@ -278,7 +292,11 @@ void JniBridge32::SetupVm32Table() {
         return true;
     });
     // 5: DetachCurrentThread
-    set_vm(5, "JavaVM::DetachCurrentThread", [](GuestCpu& cpu) {
+    set_vm(5, "JavaVM::DetachCurrentThread", [this](GuestCpu& cpu) {
+        if (vm64_ && tl_jni_auto_detach.vm == vm64_) {
+            tl_jni_auto_detach.vm = nullptr;
+            vm64_->DetachCurrentThread();
+        }
         cpu.Regs()[0] = JNI_OK;
         return true;
     });
