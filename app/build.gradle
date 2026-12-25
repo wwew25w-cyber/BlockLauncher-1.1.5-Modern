@@ -1,0 +1,67 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'net.zhuoweizhang.mcpelauncher'
+    compileSdk 33
+
+    defaultConfig {
+        applicationId "net.zhuoweizhang.mcpelauncher.modern"
+        minSdk 21
+        // targetSdk 28 installs cleanly on Android 11-16 (min is 24 on Android 15/16)
+        // while still allowing dlopen() of extracted/patched libminecraftpe.so
+        // and mprotect(RWX) needed for .ptpatch and TinySubstrate ModPE hooks.
+        targetSdk 28
+        versionCode 11501
+        versionName "1.16.5-modern-1.1.5"
+
+        ndk {
+            abiFilters 'armeabi-v7a'
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    useLibrary 'org.apache.http.legacy'
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    sourceSets {
+        main {
+            manifest.srcFile '../AndroidManifest.xml'
+            java.srcDirs = ['../src']
+            res.srcDirs = ['../res']
+            jniLibs.srcDirs = ['../jniLibs']
+        }
+    }
+
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+}
+
+dependencies {
+    implementation fileTree(dir: '../libs', include: ['*.jar'])
+}

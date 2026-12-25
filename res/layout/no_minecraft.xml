@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#121417">
+
+    <LinearLayout
+        android:orientation="vertical"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:padding="24dp">
+
+        <TextView
+            android:id="@+id/no_minecraft_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="BlockLauncher Modern (MCPE 1.1.5)"
+            android:textColor="#FFFFFF"
+            android:textSize="22sp"
+            android:textStyle="bold"
+            android:paddingBottom="12dp" />
+
+        <TextView
+            android:id="@+id/no_minecraft_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Выберите ваш APK-файл Minecraft PE 1.1.5 (armeabi-v7a). Лаунчер распакует его в свою внутреннюю песочницу — устанавливать старый APK отдельно в систему не нужно.\n\nПоддерживаются ModPE (.js / .modpkg) скрипты и .ptpatch патчи."
+            android:textColor="#D0D7DE"
+            android:textSize="16sp"
+            android:lineSpacingExtra="4dp"
+            android:paddingBottom="20dp" />
+
+        <Button
+            android:id="@+id/btn_import_mcpe_apk"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Выбрать APK (MCPE 1.1.5)"
+            android:textSize="16sp"
+            android:padding="14dp"
+            android:onClick="importApkClicked" />
+
+        <TextView
+            android:id="@+id/import_status_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text=""
+            android:textColor="#8CE99A"
+            android:textSize="14sp"
+            android:paddingTop="12dp"
+            android:paddingBottom="12dp" />
+
+        <Button
+            android:id="@+id/btn_storage_permission"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Доступ к памяти (/sdcard/games) — опционально"
+            android:textSize="14sp"
+            android:padding="12dp"
+            android:onClick="storagePermissionClicked"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/no_minecraft_learn_more"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/no_minecraft_learn_more"
+            android:onClick="learnMoreClicked"
+            android:visibility="gone" />
+
+    </LinearLayout>
+</ScrollView>

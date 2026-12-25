@@ -1,0 +1,65 @@
+name: Build BlockLauncher 1.1.5 Modern APK
+
+on:
+  push:
+    branches: [ main, mcpe-1.1.5-modern ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Cache Android NDK r16b (GCC 4.9 + gnustl_shared for MCPE 1.1.5 ABI)
+        id: cache-ndk
+        uses: actions/cache@v4
+        with:
+          path: ~/android-ndk-r16b
+          key: android-ndk-r16b-linux-x86_64
+
+      - name: Download Android NDK r16b
+        if: steps.cache-ndk.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o /tmp/android-ndk-r16b.zip https://dl.google.com/android/repository/android-ndk-r16b-linux-x86_64.zip
+          unzip -q /tmp/android-ndk-r16b.zip -d ~
+          rm -f /tmp/android-ndk-r16b.zip
+
+      - name: Build native C++ ModPE & PTPatch libraries (armeabi-v7a)
+        env:
+          ANDROID_NDK_HOME: ${{ github.workspace }}/../../android-ndk-r16b
+        run: |
+          export ANDROID_NDK_HOME="$HOME/android-ndk-r16b"
+          chmod +x scripts/build_native.sh scripts/gen_link_stubs.py
+          ./scripts/build_native.sh
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Rename and stage APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/BlockLauncher-1.1.5-Modern-debug.apk
+          ls -lh dist/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlockLauncher-1.1.5-Modern-APK
+          path: dist/BlockLauncher-1.1.5-Modern-debug.apk
+          retention-days: 30
