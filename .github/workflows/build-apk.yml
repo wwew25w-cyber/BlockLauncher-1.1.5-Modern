@@ -41,15 +41,28 @@ jobs:
           rm -f /tmp/android-ndk-r16b.zip
 
       - name: Build native C++ ModPE & PTPatch libraries (armeabi-v7a)
-        env:
-          ANDROID_NDK_HOME: ${{ github.workspace }}/../../android-ndk-r16b
         run: |
           export ANDROID_NDK_HOME="$HOME/android-ndk-r16b"
           chmod +x scripts/build_native.sh scripts/gen_link_stubs.py
-          ./scripts/build_native.sh
+          if ! ./scripts/build_native.sh > /tmp/native_build.log 2>&1; then
+            cat /tmp/native_build.log
+            grep -E "error:|undefined reference|No such file|Traceback|Error" /tmp/native_build.log | tail -n 15 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
+          tail -n 30 /tmp/native_build.log
 
       - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+        run: |
+          if ! gradle assembleDebug --stacktrace > /tmp/gradle_build.log 2>&1; then
+            cat /tmp/gradle_build.log
+            grep -E "FAILURE:|error:|Execution failed|What went wrong" -A 2 /tmp/gradle_build.log | tail -n 15 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
+          tail -n 20 /tmp/gradle_build.log
 
       - name: Rename and stage APK
         run: |
