@@ -22,19 +22,40 @@ echo "Using modern Android NDK: $NDK_DIR"
 echo "Using Dynarmic directory: $DYNARMIC_DIR"
 
 if [ ! -d "$DYNARMIC_DIR/.git" ]; then
-    echo "=== Cloning azahar-emu/dynarmic (with required submodules) ==="
+    echo "=== Cloning azahar-emu/dynarmic ==="
     git clone --depth 1 https://github.com/azahar-emu/dynarmic.git "$DYNARMIC_DIR"
 fi
 
 echo "=== Ensuring Dynarmic arm64 submodules (fmt, mcl, oaknut, robin-map) ==="
 git -C "$DYNARMIC_DIR" submodule update --init --depth 1 externals/fmt externals/mcl externals/oaknut externals/robin-map
 
-# Stage header-only Boost from system /usr/include/boost so NDK cross-compile finds it cleanly
-BOOST_STAGE="$BUILD_DIR/boost_headers"
-mkdir -p "$BOOST_STAGE/include"
-if [ ! -e "$BOOST_STAGE/include/boost" ]; then
-    ln -s /usr/include/boost "$BOOST_STAGE/include/boost"
-fi
+# Stage ONLY header-only Boost into an isolated directory so host /usr/include NEVER leaks into NDK Clang!
+BOOST_STAGE="$BUILD_DIR/boost_isolated"
+rm -rf "$BOOST_STAGE"
+mkdir -p "$BOOST_STAGE/include" "$BOOST_STAGE/cmake"
+ln -s /usr/include/boost "$BOOST_STAGE/include/boost"
+
+cat > "$BOOST_STAGE/cmake/BoostConfig.cmake" << EOF
+set(Boost_FOUND TRUE)
+set(Boost_VERSION "1.83.0")
+set(Boost_INCLUDE_DIRS "${BOOST_STAGE}/include")
+if(NOT TARGET Boost::headers)
+    add_library(Boost::headers INTERFACE IMPORTED)
+    set_target_properties(Boost::headers PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES "${BOOST_STAGE}/include"
+    )
+endif()
+if(NOT TARGET Boost::boost)
+    add_library(Boost::boost INTERFACE IMPORTED)
+    target_link_libraries(Boost::boost INTERFACE Boost::headers)
+endif()
+EOF
+
+cat > "$BOOST_STAGE/cmake/BoostConfigVersion.cmake" << 'EOF'
+set(PACKAGE_VERSION "1.83.0")
+set(PACKAGE_VERSION_COMPATIBLE TRUE)
+set(PACKAGE_VERSION_EXACT FALSE)
+EOF
 
 echo "=== Configuring CMake for libblhost.so (arm64-v8a, C++20, 16KB page aligned) ==="
 cmake -S "$ROOT_DIR/host_arm64" -B "$BUILD_DIR" -G Ninja \
@@ -44,10 +65,8 @@ cmake -S "$ROOT_DIR/host_arm64" -B "$BUILD_DIR" -G Ninja \
     -DANDROID_STL=c++_static \
     -DCMAKE_BUILD_TYPE=Release \
     -DDYNARMIC_DIR="$DYNARMIC_DIR" \
-    -DBoost_INCLUDE_DIR="$BOOST_STAGE/include" \
-    -DCMAKE_FIND_ROOT_PATH="$BOOST_STAGE" \
-    -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH \
-    -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH \
+    -DBoost_DIR="$BOOST_STAGE/cmake" \
+    -DBoost_NO_BOOST_CMAKE=OFF \
     -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384"
 
 echo "=== Building libblhost.so ==="
