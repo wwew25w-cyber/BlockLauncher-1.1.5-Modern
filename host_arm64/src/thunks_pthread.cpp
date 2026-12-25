@@ -277,7 +277,7 @@ void PthreadManager::RegisterThunks() {
 
         {
             std::unique_lock<std::mutex> clk(gc->mtx);
-            if (my_tls == GuestMemory::kMainTlsBase) {
+            if (my_tls == GuestMemory::kMainTlsAddr) {
                 int wait_cycles = 0;
                 while (gc->seq == start_seq && !shutting_down_.load()) {
                     auto st = gc->cv.wait_for(clk, std::chrono::milliseconds(3000));
