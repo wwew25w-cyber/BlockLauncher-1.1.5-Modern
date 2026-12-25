@@ -1,0 +1,171 @@
+package net.zhuoweizhang.mcpelauncher.host;
+
+import android.content.Context;
+import android.os.Build;
+import android.os.Process;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.Locale;
+
+/**
+ * In-app diagnostic log & crash manager (Option A — no PC/ADB required).
+ * Captures both uncaught Java exceptions and native C++ signal crashes written to last_crash.log.
+ */
+public final class HostLogManager {
+
+    private static final String TAG = "BLHost64/Log";
+    private static final String LOG_DIR_NAME = "logs";
+    private static final String JAVA_LOG_NAME = "java_host.log";
+    private static final String CRASH_LOG_NAME = "last_crash.log";
+
+    private static boolean uncaughtHandlerInstalled = false;
+
+    private HostLogManager() {}
+
+    public static File getLogDir(Context context) {
+        File dir = new File(context.getFilesDir(), LOG_DIR_NAME);
+        if (!dir.exists()) {
+            dir.mkdirs();
+        }
+        return dir;
+    }
+
+    public static File getCrashFile(Context context) {
+        return new File(getLogDir(context), CRASH_LOG_NAME);
+    }
+
+    public static File getJavaLogFile(Context context) {
+        return new File(getLogDir(context), JAVA_LOG_NAME);
+    }
+
+    public static void installUncaughtExceptionHandler(final Context context) {
+        if (uncaughtHandlerInstalled) return;
+        uncaughtHandlerInstalled = true;
+
+        final Context appCtx = context.getApplicationContext();
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override
+            public void uncaughtException(Thread t, Throwable e) {
+                try {
+                    StringWriter sw = new StringWriter();
+                    PrintWriter pw = new PrintWriter(sw);
+                    pw.println("=== JAVA UNCAUGHT EXCEPTION ===");
+                    pw.println("Time: " + nowStr());
+                    pw.println("Thread: " + (t != null ? t.getName() : "unknown"));
+                    e.printStackTrace(pw);
+                    pw.flush();
+                    writeFile(getCrashFile(appCtx), sw.toString(), false);
+                } catch (Throwable ignored) {
+                }
+                if (prev != null) {
+                    prev.uncaughtException(t, e);
+                } else {
+                    Process.killProcess(Process.myPid());
+                }
+            }
+        });
+    }
+
+    public static void appendJavaLog(Context context, String line) {
+        Log.i(TAG, line);
+        String formatted = nowStr() + " [JAVA] " + line + "\n";
+        try {
+            writeFile(getJavaLogFile(context), formatted, true);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static String readLastCrash(Context context) {
+        File f = getCrashFile(context);
+        if (!f.isFile() || f.length() == 0) return "";
+        return readFile(f);
+    }
+
+    public static void clearLogs(Context context) {
+        File dir = getLogDir(context);
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                f.delete();
+            }
+        }
+    }
+
+    public static String buildDeviceHeader(Context context) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("=== Device & App Info ===\n");
+        sb.append("Model: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\n");
+        sb.append("Device/Board: ").append(Build.DEVICE).append(" / ").append(Build.BOARD).append("\n");
+        sb.append("Android: ").append(Build.VERSION.RELEASE)
+          .append(" (API ").append(Build.VERSION.SDK_INT).append(")\n");
+        sb.append("Supported ABIs: ").append(Arrays.toString(Build.SUPPORTED_ABIS)).append("\n");
+        sb.append("32-bit ABIs: ").append(Arrays.toString(Build.SUPPORTED_32_BIT_ABIS)).append("\n");
+        sb.append("64-bit ABIs: ").append(Arrays.toString(Build.SUPPORTED_64_BIT_ABIS)).append("\n");
+        sb.append("Process 64-bit: ").append(Process.is64Bit()).append("\n");
+        sb.append("App nativeLibraryDir: ").append(context.getApplicationInfo().nativeLibraryDir).append("\n");
+        return sb.toString();
+    }
+
+    public static String buildFullReport(Context context, String lastSelfTestOutput) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(buildDeviceHeader(context)).append("\n");
+
+        String crash = readLastCrash(context);
+        if (!crash.isEmpty()) {
+            sb.append(crash).append("\n");
+        }
+
+        if (lastSelfTestOutput != null && !lastSelfTestOutput.isEmpty()) {
+            sb.append(lastSelfTestOutput).append("\n");
+        }
+
+        String nativeLog = NativeHostBridge.getLogSnapshotSafe();
+        if (!nativeLog.isEmpty()) {
+            sb.append("=== Native Host Log ===\n").append(nativeLog).append("\n");
+        }
+
+        String javaLog = readFile(getJavaLogFile(context));
+        if (!javaLog.isEmpty()) {
+            sb.append("=== Java Host Log ===\n").append(javaLog).append("\n");
+        }
+        return sb.toString();
+    }
+
+    private static String nowStr() {
+        return new SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(new Date());
+    }
+
+    private static void writeFile(File file, String content, boolean append) {
+        try (FileOutputStream fos = new FileOutputStream(file, append)) {
+            fos.write(content.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String readFile(File file) {
+        if (!file.isFile()) return "";
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                sb.append(line).append("\n");
+            }
+        } catch (Throwable e) {
+            sb.append("[Failed to read ").append(file.getName()).append(": ").append(e).append("]\n");
+        }
+        return sb.toString();
+    }
+}

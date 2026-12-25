@@ -27,15 +27,15 @@ python3 scripts/gen_link_stubs.py \
 echo "=== Step 4: Linking libmcpelauncher.so and libmcpelauncher_lite.so ==="
 "$NDK_DIR/ndk-build" APP_ABI=armeabi-v7a -j"$(nproc)"
 
-echo "=== Step 5: Copying built native libraries to jniLibs/armeabi-v7a ==="
-mkdir -p jniLibs/armeabi-v7a
-cp -v libs/armeabi-v7a/libmcpelauncher.so jniLibs/armeabi-v7a/
-cp -v libs/armeabi-v7a/libmcpelauncher_lite.so jniLibs/armeabi-v7a/
-cp -v libs/armeabi-v7a/libmcpelauncher_tinysubstrate.so jniLibs/armeabi-v7a/
-cp -v libs/armeabi-v7a/libgnustl_shared.so jniLibs/armeabi-v7a/
+echo "=== Step 5: Staging built 32-bit BlockLauncher libraries into assets/bl_arm32 ==="
+mkdir -p assets/bl_arm32
+cp -v libs/armeabi-v7a/libmcpelauncher.so assets/bl_arm32/
+cp -v libs/armeabi-v7a/libmcpelauncher_lite.so assets/bl_arm32/
+cp -v libs/armeabi-v7a/libmcpelauncher_tinysubstrate.so assets/bl_arm32/
+cp -v libs/armeabi-v7a/libgnustl_shared.so assets/bl_arm32/
 
 echo "=== Step 6: Cleaning temporary link-time stubs ==="
 rm -rf jni/armeabi-v7a
 
-echo "=== Native build complete! ==="
-ls -lh jniLibs/armeabi-v7a/
+echo "=== Native 32-bit guest libs build complete! ==="
+ls -lh assets/bl_arm32/

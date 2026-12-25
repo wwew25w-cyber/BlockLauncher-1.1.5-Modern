@@ -1,4 +1,4 @@
-name: Build BlockLauncher 1.1.5 Modern APK
+name: Build BlockLauncher 1.1.5 ARM64 Host APK
 
 on:
   push:
@@ -26,7 +26,12 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Cache Android NDK r16b (GCC 4.9 + gnustl_shared for MCPE 1.1.5 ABI)
+      - name: Install Ninja and header-only Boost for Dynarmic
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libboost-dev
+
+      - name: Cache Android NDK r16b (for 32-bit BlockLauncher guest libs)
         id: cache-ndk
         uses: actions/cache@v4
         with:
@@ -40,20 +45,38 @@ jobs:
           unzip -q /tmp/android-ndk-r16b.zip -d ~
           rm -f /tmp/android-ndk-r16b.zip
 
-      - name: Build native C++ ModPE & PTPatch libraries (armeabi-v7a)
+      - name: Cache Dynarmic sources
+        uses: actions/cache@v4
+        with:
+          path: ~/dynarmic
+          key: azahar-dynarmic-src-v1
+
+      - name: Build 32-bit BlockLauncher guest libs (assets/bl_arm32)
         run: |
           export ANDROID_NDK_HOME="$HOME/android-ndk-r16b"
           chmod +x scripts/build_native.sh scripts/gen_link_stubs.py
-          if ! ./scripts/build_native.sh > /tmp/native_build.log 2>&1; then
-            cat /tmp/native_build.log
-            grep -E "error:|undefined reference|No such file|Traceback|Error" /tmp/native_build.log | tail -n 15 | while IFS= read -r line; do
+          if ! ./scripts/build_native.sh > /tmp/native_32.log 2>&1; then
+            cat /tmp/native_32.log
+            grep -E "error:|undefined reference|No such file|Traceback|Error" /tmp/native_32.log | tail -n 15 | while IFS= read -r line; do
               echo "::error::$line"
             done
             exit 1
           fi
-          tail -n 30 /tmp/native_build.log
+          tail -n 20 /tmp/native_32.log
 
-      - name: Build Debug APK
+      - name: Build 64-bit ARM64 Host + Dynarmic A32 JIT (jniLibs/arm64-v8a/libblhost.so)
+        run: |
+          chmod +x scripts/build_host_arm64.sh
+          if ! ./scripts/build_host_arm64.sh > /tmp/native_64.log 2>&1; then
+            cat /tmp/native_64.log
+            grep -E "error:|fatal error:|CMake Error|undefined reference|FAILED:" /tmp/native_64.log | tail -n 20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
+          tail -n 25 /tmp/native_64.log
+
+      - name: Build ARM64 Host APK
         run: |
           if ! gradle assembleDebug --stacktrace > /tmp/gradle_build.log 2>&1; then
             cat /tmp/gradle_build.log
@@ -64,15 +87,20 @@ jobs:
           fi
           tail -n 20 /tmp/gradle_build.log
 
-      - name: Rename and stage APK
+      - name: Verify APK ABI, assets, and signature
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/BlockLauncher-1.1.5-Modern-debug.apk
-          ls -lh dist/
+          APK="dist/BlockLauncher-1.1.5-Arm64-Stage1.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$APK"
+          BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          "$BUILD_TOOLS/aapt2" dump badging "$APK" | grep -E "package:|sdkVersion|targetSdkVersion|native-code"
+          "$BUILD_TOOLS/apksigner" verify --verbose "$APK"
+          unzip -l "$APK" | grep -E "lib/|assets/bl_arm32/"
+          ls -lh "$APK"
 
-      - name: Upload APK artifact
+      - name: Upload Stage 1 ARM64 Host APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BlockLauncher-1.1.5-Modern-APK
-          path: dist/BlockLauncher-1.1.5-Modern-debug.apk
+          name: BlockLauncher-1.1.5-Arm64-Stage1-APK
+          path: dist/BlockLauncher-1.1.5-Arm64-Stage1.apk
           retention-days: 30

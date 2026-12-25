@@ -1,0 +1,182 @@
+#include "bl_log.h"
+
+#include <android/log.h>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <deque>
+#include <fcntl.h>
+#include <mutex>
+#include <signal.h>
+#include <sys/stat.h>
+#include <ucontext.h>
+#include <unistd.h>
+
+namespace blhost {
+
+namespace {
+
+constexpr const char* kLogTag = "BLHost64";
+constexpr size_t kMaxRingLines = 400;
+
+std::mutex g_log_mutex;
+std::deque<std::string> g_log_ring;
+std::string g_log_file_path;
+char g_crash_file_path[512] = {0};
+stack_t g_alt_stack{};
+uint8_t g_alt_stack_mem[65536];
+bool g_crash_handler_installed = false;
+
+void AppendLogLine(int prio, const char* level, const char* fmt, va_list ap) {
+    char msg[2048];
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+
+    __android_log_print(prio, kLogTag, "%s", msg);
+
+    struct timespec ts {};
+    clock_gettime(CLOCK_REALTIME, &ts);
+    struct tm tm_now {};
+    localtime_r(&ts.tv_sec, &tm_now);
+
+    char line[2300];
+    int len = snprintf(line, sizeof(line), "%02d:%02d:%02d.%03ld [%s] %s",
+                       tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec,
+                       ts.tv_nsec / 1000000L, level, msg);
+    if (len < 0) return;
+
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    g_log_ring.emplace_back(line);
+    while (g_log_ring.size() > kMaxRingLines) {
+        g_log_ring.pop_front();
+    }
+
+    if (!g_log_file_path.empty()) {
+        int fd = open(g_log_file_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) {
+            (void)write(fd, line, strlen(line));
+            (void)write(fd, "\n", 1);
+            close(fd);
+        }
+    }
+}
+
+void WriteStrRaw(int fd, const char* s) {
+    if (fd >= 0 && s) {
+        (void)write(fd, s, strlen(s));
+    }
+}
+
+void WriteHex64Raw(int fd, uint64_t val) {
+    static const char hex[] = "0123456789abcdef";
+    char buf[19];
+    buf[0] = '0';
+    buf[1] = 'x';
+    for (int i = 0; i < 16; ++i) {
+        buf[2 + i] = hex[(val >> ((15 - i) * 4)) & 0xF];
+    }
+    buf[18] = '\0';
+    WriteStrRaw(fd, buf);
+}
+
+void NativeCrashHandler(int sig, siginfo_t* info, void* uctx_void) {
+    if (g_crash_file_path[0] != '\0') {
+        int fd = open(g_crash_file_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            WriteStrRaw(fd, "=== NATIVE C++ CRASH REPORT (arm64-v8a) ===\n");
+            WriteStrRaw(fd, "Signal: ");
+            WriteHex64Raw(fd, static_cast<uint64_t>(sig));
+            WriteStrRaw(fd, "\nFault addr (si_addr): ");
+            WriteHex64Raw(fd, info ? reinterpret_cast<uintptr_t>(info->si_addr) : 0);
+            WriteStrRaw(fd, "\n");
+#if defined(__aarch64__)
+            if (uctx_void) {
+                auto* uc = reinterpret_cast<ucontext_t*>(uctx_void);
+                WriteStrRaw(fd, "PC: ");
+                WriteHex64Raw(fd, uc->uc_mcontext.pc);
+                WriteStrRaw(fd, "\nSP: ");
+                WriteHex64Raw(fd, uc->uc_mcontext.sp);
+                WriteStrRaw(fd, "\nLR (x30): ");
+                WriteHex64Raw(fd, uc->uc_mcontext.regs[30]);
+                WriteStrRaw(fd, "\nX0: ");
+                WriteHex64Raw(fd, uc->uc_mcontext.regs[0]);
+                WriteStrRaw(fd, "\nX1: ");
+                WriteHex64Raw(fd, uc->uc_mcontext.regs[1]);
+                WriteStrRaw(fd, "\n");
+            }
+#endif
+            close(fd);
+        }
+    }
+
+    // Re-raise default handler so Android records the crash cleanly
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+}  // namespace
+
+void InitLogger(const std::string& log_dir) {
+    mkdir(log_dir.c_str(), 0755);
+    {
+        std::lock_guard<std::mutex> lock(g_log_mutex);
+        g_log_file_path = log_dir + "/bl_host.log";
+        std::string crash_path = log_dir + "/last_crash.log";
+        snprintf(g_crash_file_path, sizeof(g_crash_file_path), "%s", crash_path.c_str());
+    }
+    InstallCrashHandler();
+    LogInfo("Logger initialized in %s", log_dir.c_str());
+}
+
+void InstallCrashHandler() {
+    if (g_crash_handler_installed) return;
+    g_crash_handler_installed = true;
+
+    g_alt_stack.ss_sp = g_alt_stack_mem;
+    g_alt_stack.ss_size = sizeof(g_alt_stack_mem);
+    g_alt_stack.ss_flags = 0;
+    sigaltstack(&g_alt_stack, nullptr);
+
+    struct sigaction sa {};
+    sa.sa_sigaction = NativeCrashHandler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+
+    const int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGFPE};
+    for (int s : sigs) {
+        sigaction(s, &sa, nullptr);
+    }
+}
+
+void LogInfo(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    AppendLogLine(ANDROID_LOG_INFO, "INFO", fmt, ap);
+    va_end(ap);
+}
+
+void LogWarn(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    AppendLogLine(ANDROID_LOG_WARN, "WARN", fmt, ap);
+    va_end(ap);
+}
+
+void LogError(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    AppendLogLine(ANDROID_LOG_ERROR, "ERR ", fmt, ap);
+    va_end(ap);
+}
+
+std::string GetLogSnapshot() {
+    std::lock_guard<std::mutex> lock(g_log_mutex);
+    std::string out;
+    for (const auto& line : g_log_ring) {
+        out += line;
+        out += '\n';
+    }
+    return out;
+}
+
+}  // namespace blhost
