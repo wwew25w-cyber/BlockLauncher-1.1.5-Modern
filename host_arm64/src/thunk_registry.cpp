@@ -398,7 +398,23 @@ void ThunkRegistry::RegisterCoreAndroidThunks() {
     RegisterThunk("mmap", [](GuestCpu& cpu) {
         uint32_t addr = cpu.Regs()[0];
         uint32_t len = cpu.Regs()[1];
-        cpu.Regs()[0] = cpu.Memory().GuestMmap(addr, len);
+        uint32_t flags = cpu.Regs()[3];
+        uint32_t sp = cpu.Regs()[13];
+        int fd = static_cast<int>(cpu.Memory().Read32(sp + 0));
+        off_t offset = static_cast<off_t>(static_cast<uint32_t>(cpu.Memory().Read32(sp + 4)));
+        uint32_t ptr = cpu.Memory().GuestMmap(addr, len);
+        if (ptr != 0xFFFFFFFFu && !(flags & 0x20u /* MAP_ANONYMOUS */) && fd >= 0 && len > 0) {
+            std::vector<uint8_t> buf(std::min<size_t>(len, 65536u));
+            size_t done = 0;
+            while (done < len) {
+                size_t chunk = std::min<size_t>(buf.size(), len - done);
+                ssize_t n = ::pread(fd, buf.data(), chunk, offset + static_cast<off_t>(done));
+                if (n <= 0) break;
+                cpu.Memory().WriteBytes(ptr + static_cast<uint32_t>(done), buf.data(), static_cast<size_t>(n));
+                done += static_cast<size_t>(n);
+            }
+        }
+        cpu.Regs()[0] = ptr;
         return true;
     });
     RegisterThunk("munmap", [](GuestCpu& cpu) {

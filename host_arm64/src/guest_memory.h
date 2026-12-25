@@ -65,6 +65,9 @@ public:
     static constexpr uint32_t kHeapBase = 0x20000000u;
     static constexpr uint32_t kHeapMaxSize = 0x20000000u;  // 512 MiB O(1) binned guest heap
 
+    static constexpr uint32_t kKuserPageAddr = 0xFFFF0000u;    // ARM32 Linux kernel kuser helpers
+
+    static constexpr uint32_t kSvcKuserCmpxchg64 = 0x00FFFFFDu;
     static constexpr uint32_t kSvcReturnToHost = 0x00FFFFFEu;
 
     struct ThreadRegion {

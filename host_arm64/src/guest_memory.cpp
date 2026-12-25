@@ -56,6 +56,30 @@ GuestMemory::GuestMemory()
 
     // Map main thread stack (2 MiB)
     MapRegion(kMainStackBase, kMainStackSize);
+
+    // Map ARM32 Linux kernel kuser helper vector page at 0xFFFF0000 (used by LevelDB / old GCC atomics)
+    if (MapRegion(kKuserPageAddr, kPageSize)) {
+        // 0xFFFF0F60: __kuser_cmpxchg64 -> svc #kSvcKuserCmpxchg64; bx lr
+        Write32(0xFFFF0F60u, 0xEF000000u | (kSvcKuserCmpxchg64 & 0x00FFFFFFu));
+        Write32(0xFFFF0F64u, 0xE12FFF1Eu);
+        // 0xFFFF0FA0: __kuser_memory_barrier -> dmb sy; bx lr
+        Write32(0xFFFF0FA0u, 0xF57FF05Fu);
+        Write32(0xFFFF0FA4u, 0xE12FFF1Eu);
+        // 0xFFFF0FC0: __kuser_cmpxchg (official Linux ARMv7 8-instruction implementation)
+        Write32(0xFFFF0FC0u, 0xE1923F9Fu);  // ldrex   r3, [r2]
+        Write32(0xFFFF0FC4u, 0xE0533000u);  // subs    r3, r3, r0
+        Write32(0xFFFF0FC8u, 0x01823F91u);  // strexeq r3, r1, [r2]
+        Write32(0xFFFF0FCCu, 0x03330001u);  // teqeq   r3, #1
+        Write32(0xFFFF0FD0u, 0x0AFFFFFAu);  // beq     0xFFFF0FC0
+        Write32(0xFFFF0FD4u, 0xF57FF05Fu);  // dmb     sy
+        Write32(0xFFFF0FD8u, 0xE2730000u);  // rsbs    r0, r3, #0
+        Write32(0xFFFF0FDCu, 0xE12FFF1Eu);  // bx      lr
+        // 0xFFFF0FE0: __kuser_get_tls -> mrc p15, 0, r0, c13, c0, 3; bx lr
+        Write32(0xFFFF0FE0u, 0xEE1D0F70u);
+        Write32(0xFFFF0FE4u, 0xE12FFF1Eu);
+        // 0xFFFF0FFC: __kuser_helper_version = 5
+        Write32(0xFFFF0FFCu, 5u);
+    }
 }
 
 GuestMemory::~GuestMemory() {

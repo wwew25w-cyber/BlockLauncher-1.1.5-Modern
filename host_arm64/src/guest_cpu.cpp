@@ -219,6 +219,18 @@ public:
             cpu_.HaltReturn();
             return;
         }
+        if (swi == GuestMemory::kSvcKuserCmpxchg64) {
+            auto& regs = slot_.jit->Regs();
+            uint64_t oldval = cpu_.memory_.Read64(regs[0]);
+            uint64_t newval = cpu_.memory_.Read64(regs[1]);
+            bool swapped = cpu_.memory_.CompareExchange64(regs[2], oldval, newval);
+            regs[0] = swapped ? 0u : 1u;
+            uint32_t cpsr = slot_.jit->Cpsr();
+            if (swapped) cpsr |= (1u << 29);
+            else cpsr &= ~(1u << 29);
+            slot_.jit->SetCpsr(cpsr);
+            return;
+        }
         uint64_t cnt = cpu_.total_svc_calls_.fetch_add(1, std::memory_order_relaxed) + 1;
         cpu_.last_svc_swi_.store(swi, std::memory_order_relaxed);
         cpu_.last_svc_pc_.store(slot_.jit->Regs()[15], std::memory_order_relaxed);

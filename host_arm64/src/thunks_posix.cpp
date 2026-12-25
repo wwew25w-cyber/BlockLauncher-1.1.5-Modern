@@ -641,9 +641,49 @@ void RegisterPosixThunks(ThunkRegistry& thunks) {
         return true;
     });
     thunks.RegisterThunk("fcntl", [](GuestCpu& cpu) {
-        int r = ::fcntl(static_cast<int>(cpu.Regs()[0]),
-                        static_cast<int>(cpu.Regs()[1]),
-                        static_cast<int>(cpu.Regs()[2]));
+        int fd = static_cast<int>(cpu.Regs()[0]);
+        int cmd = static_cast<int>(cpu.Regs()[1]);
+        uint32_t arg = cpu.Regs()[2];
+        int r = -1;
+        if (cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW) {
+            struct flock fl {};
+            if (arg && cpu.Memory().IsMapped(arg)) {
+                fl.l_type = static_cast<short>(cpu.Memory().Read16(arg + 0));
+                fl.l_whence = static_cast<short>(cpu.Memory().Read16(arg + 2));
+                fl.l_start = static_cast<off_t>(static_cast<int32_t>(cpu.Memory().Read32(arg + 4)));
+                fl.l_len = static_cast<off_t>(static_cast<int32_t>(cpu.Memory().Read32(arg + 8)));
+                fl.l_pid = static_cast<pid_t>(static_cast<int32_t>(cpu.Memory().Read32(arg + 12)));
+            }
+            r = ::fcntl(fd, cmd, &fl);
+            if (r >= 0 && cmd == F_GETLK && arg && cpu.Memory().IsMapped(arg)) {
+                cpu.Memory().Write16(arg + 0, static_cast<uint16_t>(fl.l_type));
+                cpu.Memory().Write16(arg + 2, static_cast<uint16_t>(fl.l_whence));
+                cpu.Memory().Write32(arg + 4, static_cast<uint32_t>(fl.l_start));
+                cpu.Memory().Write32(arg + 8, static_cast<uint32_t>(fl.l_len));
+                cpu.Memory().Write32(arg + 12, static_cast<uint32_t>(fl.l_pid));
+            }
+        } else if (cmd == 12 || cmd == 13 || cmd == 14) {
+            // ARM32 F_GETLK64(12) / F_SETLK64(13) / F_SETLKW64(14) -> map to 64-bit F_GETLK/SETLK/SETLKW
+            int host_cmd = (cmd == 12) ? F_GETLK : (cmd == 13 ? F_SETLK : F_SETLKW);
+            struct flock fl {};
+            if (arg && cpu.Memory().IsMapped(arg)) {
+                fl.l_type = static_cast<short>(cpu.Memory().Read16(arg + 0));
+                fl.l_whence = static_cast<short>(cpu.Memory().Read16(arg + 2));
+                fl.l_start = static_cast<off_t>(static_cast<int64_t>(cpu.Memory().Read64(arg + 8)));
+                fl.l_len = static_cast<off_t>(static_cast<int64_t>(cpu.Memory().Read64(arg + 16)));
+                fl.l_pid = static_cast<pid_t>(static_cast<int32_t>(cpu.Memory().Read32(arg + 24)));
+            }
+            r = ::fcntl(fd, host_cmd, &fl);
+            if (r >= 0 && cmd == 12 && arg && cpu.Memory().IsMapped(arg)) {
+                cpu.Memory().Write16(arg + 0, static_cast<uint16_t>(fl.l_type));
+                cpu.Memory().Write16(arg + 2, static_cast<uint16_t>(fl.l_whence));
+                cpu.Memory().Write64(arg + 8, static_cast<uint64_t>(fl.l_start));
+                cpu.Memory().Write64(arg + 16, static_cast<uint64_t>(fl.l_len));
+                cpu.Memory().Write32(arg + 24, static_cast<uint32_t>(fl.l_pid));
+            }
+        } else {
+            r = ::fcntl(fd, cmd, static_cast<int>(arg));
+        }
         if (r < 0) SetGuestErrno(cpu, errno);
         cpu.Regs()[0] = static_cast<uint32_t>(r);
         return true;
