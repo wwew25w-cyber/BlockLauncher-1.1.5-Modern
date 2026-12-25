@@ -137,8 +137,9 @@ void PthreadManager::RegisterThunks() {
         uint32_t ts_addr = cpu.Regs()[2];
         int64_t sec = ts_addr ? static_cast<int32_t>(cpu.Memory().Read32(ts_addr)) : 0;
         int64_t nsec = ts_addr ? static_cast<int32_t>(cpu.Memory().Read32(ts_addr + 4)) : 0;
-        auto target = std::chrono::system_clock::time_point(
+        auto dur = std::chrono::duration_cast<std::chrono::system_clock::duration>(
             std::chrono::seconds(sec) + std::chrono::nanoseconds(nsec));
+        auto target = std::chrono::system_clock::time_point(dur);
 
         std::unique_lock<std::recursive_mutex> lk(*mtx, std::adopt_lock);
         auto st = cv->wait_until(lk, target);
