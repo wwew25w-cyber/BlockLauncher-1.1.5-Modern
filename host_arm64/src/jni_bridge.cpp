@@ -5,6 +5,8 @@
 
 namespace {
 
+JavaVM* g_java_vm = nullptr;
+
 std::string JStringToStd(JNIEnv* env, jstring jstr) {
     if (!jstr) return {};
     const char* chars = env->GetStringUTFChars(jstr, nullptr);
@@ -18,9 +20,15 @@ std::string JStringToStd(JNIEnv* env, jstring jstr) {
 
 extern "C" {
 
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
+    g_java_vm = vm;
+    return JNI_VERSION_1_6;
+}
+
 JNIEXPORT void JNICALL
 Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeInit(
         JNIEnv* env, jclass /*clazz*/, jstring jLogDir) {
+    if (!g_java_vm && env) env->GetJavaVM(&g_java_vm);
     blhost::InitLogger(JStringToStd(env, jLogDir));
 }
 
@@ -37,6 +45,15 @@ Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeRunStage2Test(
     std::string report = blhost::RunStage2ElfAndFmodTest(
             JStringToStd(env, jMcpeLibDir),
             JStringToStd(env, jBlArm32Dir));
+    return env->NewStringUTF(report.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeRunStage3Test(
+        JNIEnv* env, jclass /*clazz*/, jstring jMcpeLibDir) {
+    if (!g_java_vm && env) env->GetJavaVM(&g_java_vm);
+    std::string report = blhost::RunStage3McpeInitAndJniTest(
+            g_java_vm, env, JStringToStd(env, jMcpeLibDir));
     return env->NewStringUTF(report.c_str());
 }
 

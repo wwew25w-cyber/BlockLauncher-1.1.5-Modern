@@ -228,11 +228,22 @@ private:
     JitSlot& slot_;
 };
 
-GuestCpu::GuestCpu(GuestMemory& memory, SvcHandler svc_handler)
+GuestCpu::GuestCpu(GuestMemory& memory,
+                   SvcHandler svc_handler,
+                   std::shared_ptr<Dynarmic::ExclusiveMonitor> shared_monitor,
+                   size_t processor_id_base,
+                   uint32_t initial_sp,
+                   uint32_t initial_tls,
+                   uint32_t errno_addr)
     : memory_(memory),
       svc_handler_(std::move(svc_handler)),
-      monitor_(kMaxNestingDepth),
-      cp15_(std::make_shared<AndroidCp15>(&tpidruro_, &tpidrurw_)) {}
+      monitor_(shared_monitor ? std::move(shared_monitor)
+                              : std::make_shared<Dynarmic::ExclusiveMonitor>(kTotalMonitorProcs)),
+      processor_id_base_(processor_id_base),
+      cp15_(std::make_shared<AndroidCp15>(&tpidruro_, &tpidrurw_)),
+      tpidruro_(initial_tls),
+      errno_addr_(errno_addr),
+      current_sp_(initial_sp) {}
 
 GuestCpu::~GuestCpu() = default;
 
@@ -243,8 +254,8 @@ GuestCpu::JitSlot* GuestCpu::AcquireSlot() {
                 slots_[i].callbacks = std::make_unique<Callbacks>(*this, slots_[i]);
                 Dynarmic::A32::UserConfig cfg{};
                 cfg.callbacks = slots_[i].callbacks.get();
-                cfg.processor_id = i;
-                cfg.global_monitor = &monitor_;
+                cfg.processor_id = (processor_id_base_ + i) % monitor_->GetProcessorCount();
+                cfg.global_monitor = monitor_.get();
                 cfg.arch_version = Dynarmic::A32::ArchVersion::v7;
                 cfg.page_table = &memory_.PageTable();
                 cfg.absolute_offset_page_table = false;
@@ -252,7 +263,9 @@ GuestCpu::JitSlot* GuestCpu::AcquireSlot() {
                 cfg.enable_cycle_counting = false;
                 cfg.always_little_endian = true;
                 cfg.define_unpredictable_behaviour = true;
-                cfg.code_cache_size = (i == 0) ? (32 * 1024 * 1024) : (8 * 1024 * 1024);
+                cfg.code_cache_size = (processor_id_base_ == 0 && i == 0)
+                                          ? (48 * 1024 * 1024)
+                                          : (8 * 1024 * 1024);
                 slots_[i].jit = std::make_unique<Dynarmic::A32::Jit>(cfg);
             }
             slots_[i].in_use = true;

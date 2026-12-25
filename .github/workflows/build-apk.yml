@@ -95,7 +95,7 @@ jobs:
       - name: Verify APK ABI, assets, and signature
         run: |
           mkdir -p dist
-          APK="dist/BlockLauncher-1.1.5-Arm64-Stage2.apk"
+          APK="dist/BlockLauncher-1.1.5-Arm64-Stage3.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "$APK"
           BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
           "$BUILD_TOOLS/aapt2" dump badging "$APK" | grep -E "package:|sdkVersion|targetSdkVersion|native-code"
@@ -103,9 +103,9 @@ jobs:
           unzip -l "$APK" | grep -E "lib/|assets/bl_arm32/"
           ls -lh "$APK"
 
-      - name: Upload Stage 2 ARM64 Host APK artifact
+      - name: Upload Stage 3 ARM64 Host APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: BlockLauncher-1.1.5-Arm64-Stage2-APK
-          path: dist/BlockLauncher-1.1.5-Arm64-Stage2.apk
+          name: BlockLauncher-1.1.5-Arm64-Stage3-APK
+          path: dist/BlockLauncher-1.1.5-Arm64-Stage3.apk
           retention-days: 30

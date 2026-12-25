@@ -27,8 +27,12 @@ add_library(blhost SHARED
     src/guest_memory.cpp
     src/guest_cpu.cpp
     src/thunk_registry.cpp
+    src/thunks_posix.cpp
+    src/thunks_pthread.cpp
+    src/jni_bridge_32.cpp
     src/elf32_loader.cpp
     src/stage2_runner.cpp
+    src/stage3_runner.cpp
     src/jni_bridge.cpp
 )
 

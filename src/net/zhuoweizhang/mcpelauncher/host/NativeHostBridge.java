@@ -61,6 +61,17 @@ public final class NativeHostBridge {
         }
     }
 
+    public static String runStage3TestSafe(String mcpeLibDir) {
+        if (!loaded) {
+            return "ERROR: libblhost.so failed to load:\n" + loadError + "\n";
+        }
+        try {
+            return nativeRunStage3Test(mcpeLibDir != null ? mcpeLibDir : "");
+        } catch (Throwable t) {
+            return "ERROR running Stage 3 MCPE Init+JNI test:\n" + t + "\n";
+        }
+    }
+
     public static String getLogSnapshotSafe() {
         if (!loaded) return "";
         try {
@@ -73,5 +84,6 @@ public final class NativeHostBridge {
     private static native void nativeInit(String logDir);
     private static native String nativeRunSelfTest(String mcpeLibDir);
     private static native String nativeRunStage2Test(String mcpeLibDir, String blArm32Dir);
+    private static native String nativeRunStage3Test(String mcpeLibDir);
     private static native String nativeGetLogSnapshot();
 }

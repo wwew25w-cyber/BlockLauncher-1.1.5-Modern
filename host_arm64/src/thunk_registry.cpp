@@ -45,55 +45,46 @@ inline uint32_t ReadStackArg(GuestCpu& cpu, uint32_t stack_index) {
     return cpu.Memory().Read32(cpu.Regs()[13] + stack_index * 4u);
 }
 
-// Reads variadic arguments following ARM32 AAPCS rules (either from R0..R3+stack or from guest va_list pointer).
-class GuestVarArgs {
-public:
-    GuestVarArgs(GuestCpu& cpu, uint32_t first_reg_index)
-        : cpu_(cpu), from_va_list_(false), reg_idx_(first_reg_index), va_ptr_(0) {}
+}  // namespace
 
-    GuestVarArgs(GuestCpu& cpu, uint32_t va_list_ptr, bool /*is_va*/)
-        : cpu_(cpu), from_va_list_(true), reg_idx_(0), va_ptr_(va_list_ptr) {}
+GuestVarArgs::GuestVarArgs(GuestCpu& cpu, uint32_t first_reg_index)
+    : cpu_(cpu), from_va_list_(false), reg_idx_(first_reg_index), va_ptr_(0) {}
 
-    uint32_t NextU32() {
-        if (from_va_list_) {
-            if (va_ptr_ == 0) return 0;
-            uint32_t v = cpu_.Memory().Read32(va_ptr_);
-            va_ptr_ += 4;
-            return v;
-        }
-        if (reg_idx_ < 4) {
-            return cpu_.Regs()[reg_idx_++];
-        }
-        uint32_t stack_off = (reg_idx_ - 4) * 4u;
+GuestVarArgs::GuestVarArgs(GuestCpu& cpu, uint32_t va_list_ptr, bool /*is_va*/)
+    : cpu_(cpu), from_va_list_(true), reg_idx_(0), va_ptr_(va_list_ptr) {}
+
+uint32_t GuestVarArgs::NextU32() {
+    if (from_va_list_) {
+        if (va_ptr_ == 0) return 0;
+        uint32_t v = cpu_.Memory().Read32(va_ptr_);
+        va_ptr_ += 4;
+        return v;
+    }
+    if (reg_idx_ < 4) {
+        return cpu_.Regs()[reg_idx_++];
+    }
+    uint32_t stack_off = (reg_idx_ - 4) * 4u;
+    reg_idx_++;
+    return cpu_.Memory().Read32(cpu_.Regs()[13] + stack_off);
+}
+
+uint64_t GuestVarArgs::NextU64() {
+    if (from_va_list_) {
+        if ((va_ptr_ & 7u) != 0) va_ptr_ = (va_ptr_ + 7u) & ~7u;
+    } else if ((reg_idx_ & 1u) != 0) {
         reg_idx_++;
-        return cpu_.Memory().Read32(cpu_.Regs()[13] + stack_off);
     }
+    uint32_t lo = NextU32();
+    uint32_t hi = NextU32();
+    return static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi) << 32);
+}
 
-    uint64_t NextU64() {
-        // ARM32 AAPCS aligns 64-bit / double arguments to 8-byte boundary
-        if (from_va_list_) {
-            if ((va_ptr_ & 7u) != 0) va_ptr_ = (va_ptr_ + 7u) & ~7u;
-        } else if ((reg_idx_ & 1u) != 0) {
-            reg_idx_++;
-        }
-        uint32_t lo = NextU32();
-        uint32_t hi = NextU32();
-        return static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi) << 32);
-    }
-
-    double NextDouble() {
-        uint64_t u = NextU64();
-        double d;
-        std::memcpy(&d, &u, sizeof(d));
-        return d;
-    }
-
-private:
-    GuestCpu& cpu_;
-    bool from_va_list_;
-    uint32_t reg_idx_;
-    uint32_t va_ptr_;
-};
+double GuestVarArgs::NextDouble() {
+    uint64_t u = NextU64();
+    double d;
+    std::memcpy(&d, &u, sizeof(d));
+    return d;
+}
 
 std::string FormatGuestPrintf(GuestMemory& mem, const std::string& fmt, GuestVarArgs& va) {
     std::string out;
@@ -112,9 +103,7 @@ std::string FormatGuestPrintf(GuestMemory& mem, const std::string& fmt, GuestVar
 
         size_t spec_start = i;
         ++i;
-        // Flags
         while (i < fmt.size() && strchr("-+ #0", fmt[i])) ++i;
-        // Width
         int dyn_width = -1;
         if (i < fmt.size() && fmt[i] == '*') {
             dyn_width = static_cast<int>(va.NextU32());
@@ -122,7 +111,6 @@ std::string FormatGuestPrintf(GuestMemory& mem, const std::string& fmt, GuestVar
         } else {
             while (i < fmt.size() && isdigit(static_cast<unsigned char>(fmt[i]))) ++i;
         }
-        // Precision
         int dyn_prec = -1;
         if (i < fmt.size() && fmt[i] == '.') {
             ++i;
@@ -133,7 +121,6 @@ std::string FormatGuestPrintf(GuestMemory& mem, const std::string& fmt, GuestVar
                 while (i < fmt.size() && isdigit(static_cast<unsigned char>(fmt[i]))) ++i;
             }
         }
-        // Length modifiers
         int long_count = 0;
         while (i < fmt.size() && strchr("hljzt", fmt[i])) {
             if (fmt[i] == 'l') long_count++;
@@ -143,7 +130,6 @@ std::string FormatGuestPrintf(GuestMemory& mem, const std::string& fmt, GuestVar
         char conv = fmt[i];
 
         std::string spec = fmt.substr(spec_start, i - spec_start + 1);
-        // Strip '*' placeholders if present by simplifying spec
         if (dyn_width >= 0 || dyn_prec >= 0) {
             spec = "%";
             if (dyn_width >= 0) spec += std::to_string(dyn_width);
@@ -175,7 +161,6 @@ std::string FormatGuestPrintf(GuestMemory& mem, const std::string& fmt, GuestVar
                     snprintf(buf, sizeof(buf), spec.c_str(), v);
                 } else {
                     int32_t v = static_cast<int32_t>(va.NextU32());
-                    // Replace %ld with %d since 32-bit long is int32_t
                     std::string s32 = spec;
                     if (long_count == 1) {
                         auto pos = s32.find('l');
@@ -230,14 +215,11 @@ std::string FormatGuestPrintf(GuestMemory& mem, const std::string& fmt, GuestVar
     return out;
 }
 
-}  // namespace
-
 ThunkRegistry::ThunkRegistry(GuestMemory& memory) : memory_(memory) {
-    // Entry 0 unused (SVC #0 reserved)
     entries_.push_back(ThunkEntry{"<reserved>", nullptr, false});
 }
 
-uint32_t ThunkRegistry::AllocateSlot(const std::string& name, ThunkFn fn, bool is_missing_stub) {
+uint32_t ThunkRegistry::AllocateSlotLocked(const std::string& name, ThunkFn fn, bool is_missing_stub) {
     uint32_t id = static_cast<uint32_t>(entries_.size());
     uint32_t addr = GuestMemory::kThunkRegionBase + id * 8u;
     if (addr + 8u > GuestMemory::kThunkRegionBase + GuestMemory::kThunkRegionSize) {
@@ -247,9 +229,6 @@ uint32_t ThunkRegistry::AllocateSlot(const std::string& name, ThunkFn fn, bool i
     if (!memory_.IsMapped(addr)) {
         memory_.MapRegion(addr & ~GuestMemory::kPageMask, 0x10000u);
     }
-    // Emit ARM32 trampoline (8 bytes):
-    //   SVC #id   (0xEF000000 | id)
-    //   BX LR     (0xE12FFF1E)
     memory_.Write32(addr + 0, 0xEF000000u | (id & 0x00FFFFFFu));
     memory_.Write32(addr + 4, 0xE12FFF1Eu);
     entries_.push_back(ThunkEntry{name, std::move(fn), is_missing_stub});
@@ -257,35 +236,54 @@ uint32_t ThunkRegistry::AllocateSlot(const std::string& name, ThunkFn fn, bool i
 }
 
 uint32_t ThunkRegistry::RegisterThunk(const std::string& name, ThunkFn fn) {
+    std::lock_guard<std::mutex> lock(registry_mutex_);
     auto it = name_to_addr_.find(name);
-    if (it != name_to_addr_.end()) {
+    if (it != name_to_addr_.end() &&
+        it->second >= GuestMemory::kThunkRegionBase &&
+        it->second < GuestMemory::kThunkRegionBase + GuestMemory::kThunkRegionSize) {
         uint32_t id = (it->second - GuestMemory::kThunkRegionBase) / 8u;
         entries_[id].fn = std::move(fn);
         entries_[id].is_missing_stub = false;
         return it->second;
     }
-    uint32_t addr = AllocateSlot(name, std::move(fn), false);
+    uint32_t addr = AllocateSlotLocked(name, std::move(fn), false);
     name_to_addr_[name] = addr;
     return addr;
 }
 
+void ThunkRegistry::RegisterDataSymbol(const std::string& name, uint32_t guest_addr) {
+    std::lock_guard<std::mutex> lock(registry_mutex_);
+    name_to_addr_[name] = guest_addr;
+}
+
+uint32_t ThunkRegistry::RegisterAnonymousThunk(const std::string& debug_name, ThunkFn fn) {
+    std::lock_guard<std::mutex> lock(registry_mutex_);
+    return AllocateSlotLocked(debug_name, std::move(fn), false);
+}
+
 uint32_t ThunkRegistry::Resolve(const std::string& name) const {
+    std::lock_guard<std::mutex> lock(registry_mutex_);
     auto it = name_to_addr_.find(name);
     return it != name_to_addr_.end() ? it->second : 0;
 }
 
 uint32_t ThunkRegistry::GetOrCreateMissingStub(const std::string& name) {
-    if (uint32_t existing = Resolve(name)) return existing;
+    std::lock_guard<std::mutex> lock(registry_mutex_);
+    auto it_reg = name_to_addr_.find(name);
+    if (it_reg != name_to_addr_.end()) return it_reg->second;
     auto it = missing_stubs_.find(name);
     if (it != missing_stubs_.end()) return it->second;
 
     std::string sym_copy = name;
-    uint32_t addr = AllocateSlot(name, [this, sym_copy](GuestCpu& cpu) -> bool {
+    uint32_t addr = AllocateSlotLocked(name, [this, sym_copy](GuestCpu& cpu) -> bool {
         uint32_t lr = cpu.Regs()[14];
         char buf[256];
         snprintf(buf, sizeof(buf), "UNIMPLEMENTED THUNK CALLED: %s (LR=0x%08x R0=0x%x R1=0x%x)",
                  sym_copy.c_str(), lr, cpu.Regs()[0], cpu.Regs()[1]);
-        called_missing_.push_back(sym_copy);
+        {
+            std::lock_guard<std::mutex> lg(registry_mutex_);
+            called_missing_.push_back(sym_copy);
+        }
         cpu.HaltWithError(buf);
         return false;
     }, true);
@@ -294,13 +292,33 @@ uint32_t ThunkRegistry::GetOrCreateMissingStub(const std::string& name) {
 }
 
 bool ThunkRegistry::DispatchSvc(GuestCpu& cpu, uint32_t swi) {
-    if (swi == 0 || swi >= entries_.size() || !entries_[swi].fn) {
-        char buf[128];
-        snprintf(buf, sizeof(buf), "Invalid SVC #%u (LR=0x%08x)", swi, cpu.Regs()[14]);
-        cpu.HaltWithError(buf);
-        return false;
+    ThunkFn fn;
+    {
+        std::lock_guard<std::mutex> lock(registry_mutex_);
+        if (swi == 0 || swi >= entries_.size() || !entries_[swi].fn) {
+            char buf[128];
+            snprintf(buf, sizeof(buf), "Invalid SVC #%u (LR=0x%08x)", swi, cpu.Regs()[14]);
+            cpu.HaltWithError(buf);
+            return false;
+        }
+        fn = entries_[swi].fn;
     }
-    return entries_[swi].fn(cpu);
+    return fn(cpu);
+}
+
+size_t ThunkRegistry::RegisteredCount() const {
+    std::lock_guard<std::mutex> lock(registry_mutex_);
+    return name_to_addr_.size();
+}
+
+size_t ThunkRegistry::MissingStubCount() const {
+    std::lock_guard<std::mutex> lock(registry_mutex_);
+    return missing_stubs_.size();
+}
+
+std::vector<std::string> ThunkRegistry::CalledMissingSymbols() const {
+    std::lock_guard<std::mutex> lock(registry_mutex_);
+    return called_missing_;
 }
 
 void ThunkRegistry::RegisterCoreAndroidThunks() {
@@ -809,7 +827,7 @@ void ThunkRegistry::RegisterCoreAndroidThunks() {
         return false;
     });
     RegisterThunk("__errno", [](GuestCpu& cpu) {
-        cpu.Regs()[0] = GuestMemory::kMainErrnoAddr;
+        cpu.Regs()[0] = cpu.ErrnoAddr();
         return true;
     });
     RegisterThunk("abort", [](GuestCpu& cpu) {

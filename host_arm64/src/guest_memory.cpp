@@ -2,6 +2,7 @@
 #include "bl_log.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <cstring>
 #include <sys/mman.h>
@@ -26,26 +27,20 @@ GuestMemory::GuestMemory()
 
     // Map runtime control region (return sentinel + Bionic TLS + errno)
     MapRegion(kRuntimeRegionBase, kRuntimeRegionSize);
-    // Write ARM32 return-to-host sentinel: SVC #0xFFFFFE
     Write32(kReturnSentinelAddr, 0xEF000000u | (kSvcReturnToHost & 0x00FFFFFFu));
 
-    // Initialize Bionic TLS area at kMainTlsAddr:
-    // TLS_SLOT_SELF (0) = pointer to TLS itself
-    // TLS_SLOT_THREAD_ID (1) = main pthread_t handle (non-zero)
-    // TLS_SLOT_ERRNO (2? Actually in Bionic ARM: slot 2 = TLS_SLOT_ERRNO or STACK_GUARD depending on API;
-    //   wait: in Android NDK ARM Bionic:
-    //   slot 0 = TLS_SLOT_SELF, slot 1 = TLS_SLOT_THREAD_ID, slot 2 = TLS_SLOT_ERRNO, slot 5 = TLS_SLOT_STACK_GUARD!
-    //   Older GCC/Bionic also reads [TPIDRURO + 8] or [TPIDRURO + 20] — populate safe non-zero values!)
-    Write32(kMainTlsAddr + 0, kMainTlsAddr);
-    Write32(kMainTlsAddr + 4, kMainTlsAddr + 0x400u);  // fake pthread_internal_t
-    Write32(kMainTlsAddr + 8, 0);                      // errno = 0
-    Write32(kMainTlsAddr + 12, 0);
-    Write32(kMainTlsAddr + 16, 0);
-    Write32(kMainTlsAddr + 20, kStackCanary);          // TLS_SLOT_STACK_GUARD (slot 5)
+    InitTlsBlock(kMainTlsAddr, kMainTlsAddr + 0x400u);
     Write32(kMainErrnoAddr, 0);
 
-    // Map initial 64 KiB of Thunk trampoline region (grows on demand if needed)
-    MapRegion(kThunkRegionBase, 0x20000u);  // 128 KiB = 16,384 thunks initially
+    // Map Bionic global data tables (__stack_chk_guard, __sF, _ctype_, _tolower_tab_, _toupper_tab_)
+    MapRegion(kBionicDataBase, kBionicDataSize);
+    InitBionicDataTables();
+
+    // Map JNI 32-bit vtable region
+    MapRegion(kJniRegionBase, kJniRegionSize);
+
+    // Map initial 128 KiB of Thunk trampoline region
+    MapRegion(kThunkRegionBase, 0x20000u);
 
     // Map main thread stack (2 MiB)
     MapRegion(kMainStackBase, kMainStackSize);
@@ -61,6 +56,76 @@ GuestMemory::~GuestMemory() {
     chunks_.clear();
 }
 
+void GuestMemory::InitTlsBlock(uint32_t tls_addr, uint32_t thread_id_val) {
+    Write32(tls_addr + 0, tls_addr);       // TLS_SLOT_SELF
+    Write32(tls_addr + 4, thread_id_val);  // TLS_SLOT_THREAD_ID
+    Write32(tls_addr + 8, 0);              // TLS_SLOT_ERRNO
+    Write32(tls_addr + 12, 0);
+    Write32(tls_addr + 16, 0);
+    Write32(tls_addr + 20, kStackCanary);  // TLS_SLOT_STACK_GUARD
+}
+
+void GuestMemory::InitBionicDataTables() {
+    // 1. __stack_chk_guard
+    Write32(kStackChkGuardAddr, kStackCanary);
+
+    // 2. __sF[3] (zeroed except distinct magic markers so stdin/stdout/stderr are identifiable)
+    Write32(kSfArrayAddr + 0 * kSfEntrySize, 0xF1000000u);
+    Write32(kSfArrayAddr + 1 * kSfEntrySize, 0xF1000001u);
+    Write32(kSfArrayAddr + 2 * kSfEntrySize, 0xF1000002u);
+
+    // 3. _ctype_[257] — BSD/Android Bionic bit flags:
+    //    _U=0x01, _L=0x02, _N=0x04, _S=0x08, _P=0x10, _C=0x20, _X=0x40, _B=0x80
+    uint8_t ctype_tab[257] = {0};
+    for (int c = 0; c < 256; ++c) {
+        uint8_t flags = 0;
+        if (c >= 'A' && c <= 'Z') flags |= 0x01;
+        if (c >= 'a' && c <= 'z') flags |= 0x02;
+        if (c >= '0' && c <= '9') flags |= 0x04;
+        if (c == ' ' || (c >= '\t' && c <= '\r')) flags |= 0x08;
+        if (std::ispunct(c)) flags |= 0x10;
+        if (std::iscntrl(c)) flags |= 0x20;
+        if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) flags |= 0x40;
+        if (c == ' ') flags |= 0x80;
+        ctype_tab[c + 1] = flags;
+    }
+    WriteBytes(kCtypeTableAddr, ctype_tab, sizeof(ctype_tab));
+
+    // 4. _tolower_tab_[257] and _toupper_tab_[257] (int16_t indexed by c + 1)
+    int16_t tolower_tab[257];
+    int16_t toupper_tab[257];
+    tolower_tab[0] = -1;
+    toupper_tab[0] = -1;
+    for (int c = 0; c < 256; ++c) {
+        tolower_tab[c + 1] = static_cast<int16_t>((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c);
+        toupper_tab[c + 1] = static_cast<int16_t>((c >= 'a' && c <= 'z') ? (c - 'a' + 'A') : c);
+    }
+    WriteBytes(kTolowerTableAddr, tolower_tab, sizeof(tolower_tab));
+    WriteBytes(kToupperTableAddr, toupper_tab, sizeof(toupper_tab));
+}
+
+GuestMemory::ThreadRegion GuestMemory::AllocThreadRegion() {
+    std::lock_guard<std::mutex> lock(mem_mutex_);
+    ThreadRegion tr{};
+    if (next_thread_slot_ >= kMaxWorkerThreads) {
+        LogError("Worker thread stack pool exhausted (max=%zu)", kMaxWorkerThreads);
+        return tr;
+    }
+    size_t idx = next_thread_slot_++;
+    uint32_t base = kThreadPoolBase + static_cast<uint32_t>(idx) * kThreadSlotSize;
+    if (!MapRegionLocked(base, kThreadSlotSize)) {
+        return tr;
+    }
+    tr.slot_index = idx;
+    tr.tls_addr = base;
+    tr.errno_addr = base + 0x800u;
+    tr.stack_top = base + kThreadSlotSize - 16u;
+    tr.valid = true;
+    InitTlsBlock(tr.tls_addr, tr.tls_addr + 0x400u);
+    Write32(tr.errno_addr, 0);
+    return tr;
+}
+
 bool GuestMemory::MapRegionLocked(uint32_t vaddr, size_t size) {
     if (size == 0) return true;
     const uint32_t start_page = vaddr >> kPageBits;
@@ -71,7 +136,6 @@ bool GuestMemory::MapRegionLocked(uint32_t vaddr, size_t size) {
     }
     const uint32_t end_page = static_cast<uint32_t>((end_addr + kPageMask) >> kPageBits);
 
-    // Find contiguous unmapped runs so we don't overwrite already-mapped pages
     uint32_t p = start_page;
     while (p < end_page) {
         while (p < end_page && (*page_table_)[p] != nullptr) {
@@ -155,13 +219,11 @@ uint32_t GuestMemory::GuestMmap(uint32_t addr_hint, size_t length) {
     return target;
 }
 
-void GuestMemory::GuestMunmap(uint32_t /*addr*/, size_t /*length*/) {
-    // Stage 2: keep backing pages alive until VM teardown to avoid dangling page_table entries
-}
+void GuestMemory::GuestMunmap(uint32_t /*addr*/, size_t /*length*/) {}
 
 bool GuestMemory::EnsureHeapMapped(uint32_t end_addr) {
     if (end_addr <= heap_mapped_end_) return true;
-    uint32_t new_end = AlignUp32(end_addr, 0x10000u);  // grow in 64 KiB chunks
+    uint32_t new_end = AlignUp32(end_addr, 0x10000u);
     if (new_end > kHeapBase + kHeapMaxSize) {
         LogError("Guest heap OOM! requested end=0x%08x", end_addr);
         return false;
@@ -179,7 +241,6 @@ uint32_t GuestMemory::GuestMalloc(size_t size, size_t alignment) {
     if (alignment < 8) alignment = 8;
     size_t alloc_sz = AlignUpSize(size, 8);
 
-    // Check free list for exact/first-fit block with compatible alignment
     for (size_t i = 0; i < free_blocks_.size(); ++i) {
         if (free_blocks_[i].size >= alloc_sz && (free_blocks_[i].addr % alignment) == 0) {
             uint32_t addr = free_blocks_[i].addr;

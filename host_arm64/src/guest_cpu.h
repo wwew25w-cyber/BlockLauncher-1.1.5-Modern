@@ -26,8 +26,15 @@ public:
     using SvcHandler = std::function<bool(GuestCpu&, uint32_t swi)>;
 
     static constexpr size_t kMaxNestingDepth = 4;
+    static constexpr size_t kTotalMonitorProcs = 128;
 
-    GuestCpu(GuestMemory& memory, SvcHandler svc_handler);
+    GuestCpu(GuestMemory& memory,
+             SvcHandler svc_handler,
+             std::shared_ptr<Dynarmic::ExclusiveMonitor> shared_monitor = nullptr,
+             size_t processor_id_base = 0,
+             uint32_t initial_sp = GuestMemory::kMainStackTop,
+             uint32_t initial_tls = GuestMemory::kMainTlsAddr,
+             uint32_t errno_addr = GuestMemory::kMainErrnoAddr);
     ~GuestCpu();
 
     GuestCpu(const GuestCpu&) = delete;
@@ -41,7 +48,6 @@ public:
                                       uint32_t r2 = 0,
                                       uint32_t r3 = 0);
 
-    // Access currently active JIT registers (valid inside SVC handlers).
     std::array<uint32_t, 16>& Regs();
     std::array<uint32_t, 64>& ExtRegs();
     uint32_t Cpsr() const;
@@ -54,6 +60,10 @@ public:
 
     uint32_t TlsAddr() const { return tpidruro_; }
     void SetTlsAddr(uint32_t addr) { tpidruro_ = addr; }
+    uint32_t ErrnoAddr() const { return errno_addr_; }
+
+    std::shared_ptr<Dynarmic::ExclusiveMonitor> SharedMonitor() const { return monitor_; }
+    const SvcHandler& GetSvcHandler() const { return svc_handler_; }
 
     uint64_t TotalSvcCalls() const { return total_svc_calls_; }
     void ResetSvcCounter() { total_svc_calls_ = 0; }
@@ -73,10 +83,12 @@ private:
 
     GuestMemory& memory_;
     SvcHandler svc_handler_;
-    Dynarmic::ExclusiveMonitor monitor_;
+    std::shared_ptr<Dynarmic::ExclusiveMonitor> monitor_;
+    size_t processor_id_base_ = 0;
     std::shared_ptr<AndroidCp15> cp15_;
     uint32_t tpidruro_ = GuestMemory::kMainTlsAddr;
     uint32_t tpidrurw_ = 0;
+    uint32_t errno_addr_ = GuestMemory::kMainErrnoAddr;
 
     std::array<JitSlot, kMaxNestingDepth> slots_;
     JitSlot* active_slot_ = nullptr;
@@ -85,7 +97,7 @@ private:
     std::string last_error_;
     bool returned_cleanly_ = false;
     uint64_t total_svc_calls_ = 0;
-    uint64_t max_svc_calls_ = 500000;
+    uint64_t max_svc_calls_ = 5000000;
 };
 
 }  // namespace blhost

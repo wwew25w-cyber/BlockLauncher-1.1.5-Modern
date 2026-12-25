@@ -29,11 +29,29 @@ public:
     static constexpr uint32_t kMainErrnoAddr = 0x00201800u;
     static constexpr uint32_t kStackCanary = 0xDEADBEEFu;
 
+    // Bionic global data symbols & JNI vtables (0x00210000..0x00240000)
+    static constexpr uint32_t kBionicDataBase = 0x00210000u;
+    static constexpr uint32_t kBionicDataSize = 0x00010000u;  // 64 KiB
+    static constexpr uint32_t kStackChkGuardAddr = 0x00210000u;
+    static constexpr uint32_t kSfArrayAddr = 0x00210100u;       // __sF[3], 84 bytes each
+    static constexpr uint32_t kSfEntrySize = 84u;
+    static constexpr uint32_t kCtypeTableAddr = 0x00210400u;    // _ctype_[257]
+    static constexpr uint32_t kTolowerTableAddr = 0x00210800u;  // _tolower_tab_[257] (int16_t)
+    static constexpr uint32_t kToupperTableAddr = 0x00210C00u;  // _toupper_tab_[257] (int16_t)
+
+    static constexpr uint32_t kJniRegionBase = 0x00220000u;
+    static constexpr uint32_t kJniRegionSize = 0x00020000u;  // 128 KiB for JavaVM32 + JNIEnv32
+
     static constexpr uint32_t kHeapBase = 0x01000000u;
     static constexpr uint32_t kHeapMaxSize = 0x08000000u;  // 128 MiB
 
     static constexpr uint32_t kMmapRegionBase = 0x09000000u;
-    static constexpr uint32_t kMmapRegionLimit = 0x0F000000u;  // 96 MiB for guest mmap()
+    static constexpr uint32_t kMmapRegionLimit = 0x0C000000u;  // 48 MiB for guest mmap()
+
+    // Worker thread pool: 0x0C000000..0x0FE00000 (62 slots x 1 MiB each)
+    static constexpr uint32_t kThreadPoolBase = 0x0C000000u;
+    static constexpr uint32_t kThreadSlotSize = 0x00100000u;  // 1 MiB per thread
+    static constexpr size_t kMaxWorkerThreads = 60;
 
     static constexpr uint32_t kMainStackBase = 0x0FE00000u;
     static constexpr uint32_t kMainStackSize = 0x00200000u;  // 2 MiB
@@ -44,6 +62,14 @@ public:
 
     static constexpr uint32_t kSvcReturnToHost = 0x00FFFFFEu;
 
+    struct ThreadRegion {
+        uint32_t tls_addr = 0;
+        uint32_t errno_addr = 0;
+        uint32_t stack_top = 0;
+        size_t slot_index = 0;
+        bool valid = false;
+    };
+
     GuestMemory();
     ~GuestMemory();
 
@@ -53,6 +79,9 @@ public:
     // Allocates and maps [vaddr, vaddr + size) (page-aligned internally).
     bool MapRegion(uint32_t vaddr, size_t size);
     bool IsMapped(uint32_t vaddr) const;
+
+    // Allocates a 1 MiB stack + Bionic TLS block for a new guest pthread.
+    ThreadRegion AllocThreadRegion();
 
     // Allocates a page-aligned guest address in the ELF module arena (64 KiB aligned).
     uint32_t AllocElfRange(size_t size);
@@ -110,6 +139,9 @@ private:
         size_t size = 0;
     };
 
+    void InitBionicDataTables();
+    void InitTlsBlock(uint32_t tls_addr, uint32_t thread_id_val);
+
     std::unique_ptr<std::array<uint8_t*, kNumPages>> page_table_;
     std::vector<MmapChunk> chunks_;
     mutable std::mutex mem_mutex_;
@@ -121,9 +153,10 @@ private:
     std::unordered_map<uint32_t, size_t> alloc_sizes_;
     std::vector<FreeBlock> free_blocks_;
 
-    // Arena cursors
+    // Arena & thread pool cursors
     uint32_t elf_cursor_ = kElfArenaBase;
     uint32_t mmap_cursor_ = kMmapRegionBase;
+    size_t next_thread_slot_ = 0;
 
     bool EnsureHeapMapped(uint32_t end_addr);
     bool MapRegionLocked(uint32_t vaddr, size_t size);

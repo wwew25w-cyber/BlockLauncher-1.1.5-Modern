@@ -38,6 +38,7 @@ public class Arm64HostActivity extends Activity {
     private Button btnImport;
     private Button btnRunTest;
     private Button btnRunStage2;
+    private Button btnRunStage3;
 
     private String lastSelfTestOutput = "";
 
@@ -54,6 +55,7 @@ public class Arm64HostActivity extends Activity {
         btnImport = (Button) findViewById(R.id.btn_host_import_apk);
         btnRunTest = (Button) findViewById(R.id.btn_host_run_test);
         btnRunStage2 = (Button) findViewById(R.id.btn_host_run_stage2);
+        btnRunStage3 = (Button) findViewById(R.id.btn_host_run_stage3);
 
         File logDir = HostLogManager.getLogDir(this);
         NativeHostBridge.initSafe(logDir.getAbsolutePath());
@@ -182,10 +184,35 @@ public class Arm64HostActivity extends Activity {
         }).start();
     }
 
+    public void onRunStage3Click(View v) {
+        setButtonsEnabled(false);
+        statusLine.setText("Выполняется Этап 3: 2046 конструкторов + JNI_OnLoad MCPE 1.1.5...");
+        final String mcpeLibDir = McpeApkManager.hasImportedApk(this)
+                ? McpeApkManager.getImportedLibDir(this).getAbsolutePath()
+                : "";
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String result = NativeHostBridge.runStage3TestSafe(mcpeLibDir);
+                HostLogManager.appendJavaLog(Arm64HostActivity.this, "Stage 3 MCPE Init+JNI test finished.");
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        lastSelfTestOutput = result;
+                        setButtonsEnabled(true);
+                        refreshStatusAndConsole();
+                    }
+                });
+            }
+        }).start();
+    }
+
     private void setButtonsEnabled(boolean enabled) {
         btnImport.setEnabled(enabled);
         btnRunTest.setEnabled(enabled);
         btnRunStage2.setEnabled(enabled);
+        btnRunStage3.setEnabled(enabled);
     }
 
     public void onCopyLogClick(View v) {

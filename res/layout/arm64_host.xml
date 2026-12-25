@@ -10,7 +10,7 @@
         android:id="@+id/host_title"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="BlockLauncher 1.1.5 — ARM64 Host (Этап 2)"
+        android:text="BlockLauncher 1.1.5 — ARM64 Host (Этап 3)"
         android:textColor="#FFFFFF"
         android:textSize="19sp"
         android:textStyle="bold"
@@ -45,22 +45,32 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:layout_marginLeft="8dp"
+            android:layout_marginLeft="6dp"
             android:text="Этап 1: JIT"
             android:textSize="12sp"
             android:onClick="onRunSelfTestClick" />
 
+        <Button
+            android:id="@+id/btn_host_run_stage2"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginLeft="6dp"
+            android:text="Этап 2: FMOD"
+            android:textSize="12sp"
+            android:onClick="onRunStage2Click" />
+
     </LinearLayout>
 
     <Button
-        android:id="@+id/btn_host_run_stage2"
+        android:id="@+id/btn_host_run_stage3"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginBottom="6dp"
-        android:text="Этап 2: ELF32 + запуск FMOD + аудит MCPE"
+        android:text="Этап 3: Init (2046) + JNI_OnLoad MCPE"
         android:textSize="13sp"
         android:textStyle="bold"
-        android:onClick="onRunStage2Click" />
+        android:onClick="onRunStage3Click" />
 
     <LinearLayout
         android:layout_width="match_parent"
