@@ -139,9 +139,38 @@ public class Arm64HostActivity extends Activity {
             Toast.makeText(this, "libblhost.so не загружен!", Toast.LENGTH_LONG).show();
             return;
         }
-        HostLogManager.appendJavaLog(this, "User tapped Stage 4: Launch Minecraft PE 1.1.5 -> LauncherActivity");
-        Intent intent = new Intent(this, net.zhuoweizhang.mcpelauncher.ui.LauncherActivity.class);
-        startActivity(intent);
+        setButtonsEnabled(false);
+        statusLine.setText("Загрузка движка MCPE 1.1.5 (~2.5 сек)...");
+        final String mcpeLibDir = McpeApkManager.getImportedLibDir(this).getAbsolutePath();
+        final String mcpeApkPath = McpeApkManager.getImportedApkFile(this).getAbsolutePath();
+        HostLogManager.appendJavaLog(this, "User tapped Stage 4: Pre-booting McpeRuntime on background thread...");
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String bootRes = NativeHostBridge.bootMcpeRuntimeSafe(
+                        Arm64HostActivity.this, mcpeLibDir, mcpeApkPath);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        setButtonsEnabled(true);
+                        if (!"OK".equals(bootRes)) {
+                            HostLogManager.appendJavaLog(Arm64HostActivity.this,
+                                    "Background bootMcpeRuntime FAILED: " + bootRes);
+                            Toast.makeText(Arm64HostActivity.this,
+                                    "Ошибка загрузки MCPE: " + bootRes, Toast.LENGTH_LONG).show();
+                            refreshStatusAndConsole();
+                            return;
+                        }
+                        HostLogManager.appendJavaLog(Arm64HostActivity.this,
+                                "Background boot OK! Starting LauncherActivity...");
+                        Intent intent = new Intent(Arm64HostActivity.this,
+                                net.zhuoweizhang.mcpelauncher.ui.LauncherActivity.class);
+                        startActivity(intent);
+                    }
+                });
+            }
+        }).start();
     }
 
     public void onImportApkClick(View v) {

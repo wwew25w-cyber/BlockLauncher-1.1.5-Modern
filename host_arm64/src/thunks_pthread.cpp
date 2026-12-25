@@ -121,11 +121,35 @@ void PthreadManager::RegisterThunks() {
         return true;
     });
     thunks_.RegisterThunk("pthread_cond_wait", [this](GuestCpu& cpu) {
-        auto* cv = GetOrCreateCond(cpu.Regs()[0]);
-        auto* mtx = GetOrCreateMutex(cpu.Regs()[1]);
+        uint32_t cond_addr = cpu.Regs()[0];
+        uint32_t mtx_addr = cpu.Regs()[1];
+        auto* cv = GetOrCreateCond(cond_addr);
+        auto* mtx = GetOrCreateMutex(mtx_addr);
         std::unique_lock<std::recursive_mutex> lk(*mtx, std::adopt_lock);
-        if (!shutting_down_.load()) {
-            cv->wait(lk);
+        int wait_cycles = 0;
+        while (!shutting_down_.load()) {
+            auto st = cv->wait_for(lk, std::chrono::milliseconds(1500));
+            if (st != std::cv_status::timeout) break;
+            wait_cycles++;
+            if (wait_cycles <= 3) {
+                LogWarn("[WATCHDOG] pthread_cond_wait(cond=0x%08x mtx=0x%08x) on tls=0x%08x waited %dms (LR=0x%08x)",
+                        cond_addr, mtx_addr, cpu.TlsAddr(), wait_cycles * 1500, cpu.Regs()[14]);
+                std::lock_guard<std::mutex> slk(state_mutex_);
+                for (const auto& kv : threads_) {
+                    auto& wt = kv.second;
+                    if (wt && wt->cpu && !wt->finished) {
+                        uint32_t swi = wt->cpu->LastSvcSwi();
+                        std::string sname = thunks_.GetThunkName(swi);
+                        LogWarn("[WATCHDOG]   Worker tid=0x%08x svcs=%llu last_svc='%s' PC=0x%08x LR=0x%08x SP=0x%08x",
+                                wt->tid,
+                                static_cast<unsigned long long>(wt->cpu->TotalSvcCalls()),
+                                sname.c_str(),
+                                wt->cpu->LastSvcPc(),
+                                wt->cpu->LastSvcLr(),
+                                wt->cpu->LastSvcSp());
+                    }
+                }
+            }
         }
         lk.release();
         cpu.Regs()[0] = 0;
@@ -260,10 +284,18 @@ void PthreadManager::RegisterThunks() {
                 region.tls_addr,
                 region.errno_addr);
             worker_cpu.SetMaxSvcCalls(worker_max_svc_calls_.load());
+            {
+                std::lock_guard<std::mutex> slk(state_mutex_);
+                wt->cpu = &worker_cpu;
+            }
 
             auto res = worker_cpu.CallGuestFunction(start_routine, arg);
             if (!res.ok) {
                 LogWarn("Worker thread tid=0x%08x ended with error: %s", wt->tid, res.error.c_str());
+            }
+            {
+                std::lock_guard<std::mutex> slk(state_mutex_);
+                wt->cpu = nullptr;
             }
             {
                 std::lock_guard<std::mutex> lk(wt->done_mutex);

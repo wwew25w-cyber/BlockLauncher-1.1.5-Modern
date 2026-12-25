@@ -219,8 +219,12 @@ public:
             cpu_.HaltReturn();
             return;
         }
-        cpu_.total_svc_calls_++;
-        if (cpu_.max_svc_calls_ > 0 && cpu_.total_svc_calls_ > cpu_.max_svc_calls_) {
+        uint64_t cnt = cpu_.total_svc_calls_.fetch_add(1, std::memory_order_relaxed) + 1;
+        cpu_.last_svc_swi_.store(swi, std::memory_order_relaxed);
+        cpu_.last_svc_pc_.store(slot_.jit->Regs()[15], std::memory_order_relaxed);
+        cpu_.last_svc_lr_.store(slot_.jit->Regs()[14], std::memory_order_relaxed);
+        cpu_.last_svc_sp_.store(slot_.jit->Regs()[13], std::memory_order_relaxed);
+        if (cpu_.max_svc_calls_ > 0 && cnt > cpu_.max_svc_calls_) {
             char buf[160];
             snprintf(buf, sizeof(buf), "Watchdog: exceeded %llu SVC calls (last swi=%u, LR=0x%08x)",
                      static_cast<unsigned long long>(cpu_.max_svc_calls_),

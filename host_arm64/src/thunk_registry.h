@@ -68,6 +68,7 @@ public:
     size_t RegisteredCount() const;
     size_t MissingStubCount() const;
     std::vector<std::string> CalledMissingSymbols() const;
+    std::string GetThunkName(uint32_t swi) const;
 
     GuestMemory& Memory() { return memory_; }
 

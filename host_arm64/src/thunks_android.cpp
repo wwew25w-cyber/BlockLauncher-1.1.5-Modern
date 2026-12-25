@@ -530,7 +530,9 @@ void AndroidBridge::RegisterThunks() {
     // ===== 3. ALooper (3+ functions) =====
     thunks_.RegisterThunk("ALooper_prepare", [this](GuestCpu& cpu) {
         ALooper* looper = ::ALooper_prepare(static_cast<int>(cpu.Regs()[0]));
-        cpu.Regs()[0] = WrapLooper(looper);
+        uint32_t h = WrapLooper(looper);
+        LogInfo("[ALooper] prepare(opts=%u) -> %p (0x%08x)", cpu.Regs()[0], looper, h);
+        cpu.Regs()[0] = h;
         return true;
     });
     thunks_.RegisterThunk("ALooper_forThread", [this](GuestCpu& cpu) {
@@ -558,13 +560,14 @@ void AndroidBridge::RegisterThunks() {
         uint32_t guest_cb = ReadStackArg(cpu, 0);
         uint32_t guest_data = ReadStackArg(cpu, 1);
         if (!looper) {
+            LogWarn("[ALooper] addFd(looper=NULL, fd=%d)", fd);
             cpu.Regs()[0] = static_cast<uint32_t>(-1);
             return true;
         }
+        int r = -1;
         if (guest_cb == 0) {
             void* packed = reinterpret_cast<void*>(static_cast<uintptr_t>(guest_data));
-            int r = ::ALooper_addFd(looper, fd, ident, events, nullptr, packed);
-            cpu.Regs()[0] = static_cast<uint32_t>(r);
+            r = ::ALooper_addFd(looper, fd, ident, events, nullptr, packed);
         } else {
             auto ctx = std::make_unique<LooperCbCtx>(LooperCbCtx{guest_cb, guest_data});
             LooperCbCtx* raw = ctx.get();
@@ -572,13 +575,16 @@ void AndroidBridge::RegisterThunks() {
                 std::lock_guard<std::mutex> lk(mutex_);
                 looper_cbs_.push_back(std::move(ctx));
             }
-            int r = ::ALooper_addFd(looper, fd, ident, events, &HostLooperCallback, raw);
-            cpu.Regs()[0] = static_cast<uint32_t>(r);
+            r = ::ALooper_addFd(looper, fd, ident, events, &HostLooperCallback, raw);
         }
+        LogInfo("[ALooper] addFd(fd=%d ident=%d ev=%d cb=0x%08x data=0x%08x) -> %d",
+                fd, ident, events, guest_cb, guest_data, r);
+        cpu.Regs()[0] = static_cast<uint32_t>(r);
         return true;
     });
     // int ALooper_pollAll(int timeoutMillis, int* outFd, int* outEvents, void** outData)
     thunks_.RegisterThunk("ALooper_pollAll", [this](GuestCpu& cpu) {
+        static std::atomic<int> poll_log_cnt{0};
         int timeout = static_cast<int>(cpu.Regs()[0]);
         uint32_t out_fd_ptr = cpu.Regs()[1];
         uint32_t out_ev_ptr = cpu.Regs()[2];
@@ -586,6 +592,10 @@ void AndroidBridge::RegisterThunks() {
         int fd = -1;
         int events = 0;
         void* data64 = nullptr;
+        int log_i = poll_log_cnt.fetch_add(1);
+        if (log_i < 15) {
+            LogInfo("[ALooper] pollAll#%d(timeout=%d) entering...", log_i, timeout);
+        }
         int ident = ALOOPER_POLL_TIMEOUT;
         do {
             ident = ::ALooper_pollOnce(timeout,
@@ -593,11 +603,13 @@ void AndroidBridge::RegisterThunks() {
                                        out_ev_ptr ? &events : nullptr,
                                        out_data_ptr ? &data64 : nullptr);
         } while (ident == ALOOPER_POLL_CALLBACK);
+        uint32_t data32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(data64));
         if (out_fd_ptr) memory_.Write32(out_fd_ptr, static_cast<uint32_t>(fd));
         if (out_ev_ptr) memory_.Write32(out_ev_ptr, static_cast<uint32_t>(events));
-        if (out_data_ptr) {
-            uint32_t data32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(data64));
-            memory_.Write32(out_data_ptr, data32);
+        if (out_data_ptr) memory_.Write32(out_data_ptr, data32);
+        if (log_i < 15) {
+            LogInfo("[ALooper] pollAll#%d -> ident=%d fd=%d ev=%d data=0x%08x",
+                    log_i, ident, fd, events, data32);
         }
         cpu.Regs()[0] = static_cast<uint32_t>(ident);
         return true;

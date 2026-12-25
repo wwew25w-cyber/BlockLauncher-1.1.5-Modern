@@ -291,6 +291,12 @@ uint32_t ThunkRegistry::GetOrCreateMissingStub(const std::string& name) {
     return addr;
 }
 
+std::string ThunkRegistry::GetThunkName(uint32_t swi) const {
+    std::lock_guard<std::mutex> lock(registry_mutex_);
+    if (swi < entries_.size()) return entries_[swi].name;
+    return "<swi#" + std::to_string(swi) + ">";
+}
+
 bool ThunkRegistry::DispatchSvc(GuestCpu& cpu, uint32_t swi) {
     ThunkFn fn;
     {

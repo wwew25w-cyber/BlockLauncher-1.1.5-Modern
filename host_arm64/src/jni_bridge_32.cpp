@@ -546,6 +546,13 @@ void JniBridge32::SetupEnv32Table() {
                             cpu.Regs()[1] = 0;
                             return true;
                         }
+                        static std::atomic<int> jni_call_log_cnt{0};
+                        int ci = jni_call_log_cnt.fetch_add(1);
+                        if (ci < 40) {
+                            LogInfo("[JNI32] %s.%s%s (tls=0x%08x)",
+                                    is_static ? "CallStatic" : "Call",
+                                    m->name.c_str(), m->sig.c_str(), cpu.TlsAddr());
+                        }
                         auto args = MarshalArgs(cpu, *m, mode, mode == 0 ? 3u : cpu.Regs()[3]);
                         const jvalue* jp = args.empty() ? nullptr : args.data();
                         jclass cls = reinterpret_cast<jclass>(target);

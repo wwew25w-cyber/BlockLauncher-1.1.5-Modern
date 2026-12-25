@@ -44,6 +44,7 @@ private:
         bool detached = false;
         bool joined = false;
         uint32_t retval = 0;
+        GuestCpu* cpu = nullptr;
     };
 
     std::recursive_mutex* GetOrCreateMutex(uint32_t guest_addr);

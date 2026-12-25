@@ -3,6 +3,7 @@
 #include "guest_memory.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -72,9 +73,14 @@ public:
     std::shared_ptr<Dynarmic::ExclusiveMonitor> SharedMonitor() const { return monitor_; }
     const SvcHandler& GetSvcHandler() const { return svc_handler_; }
 
-    uint64_t TotalSvcCalls() const { return total_svc_calls_; }
-    void ResetSvcCounter() { total_svc_calls_ = 0; }
+    uint64_t TotalSvcCalls() const { return total_svc_calls_.load(std::memory_order_relaxed); }
+    void ResetSvcCounter() { total_svc_calls_.store(0, std::memory_order_relaxed); }
     void SetMaxSvcCalls(uint64_t limit) { max_svc_calls_ = limit; }
+
+    uint32_t LastSvcSwi() const { return last_svc_swi_.load(std::memory_order_relaxed); }
+    uint32_t LastSvcPc() const { return last_svc_pc_.load(std::memory_order_relaxed); }
+    uint32_t LastSvcLr() const { return last_svc_lr_.load(std::memory_order_relaxed); }
+    uint32_t LastSvcSp() const { return last_svc_sp_.load(std::memory_order_relaxed); }
 
     static GuestCpu* CurrentThreadCpu();
 
@@ -110,7 +116,11 @@ private:
     std::string last_error_;
     bool returned_cleanly_ = false;
     uint32_t pending_sigill_handler_ = 0;
-    uint64_t total_svc_calls_ = 0;
+    std::atomic<uint64_t> total_svc_calls_{0};
+    std::atomic<uint32_t> last_svc_swi_{0};
+    std::atomic<uint32_t> last_svc_pc_{0};
+    std::atomic<uint32_t> last_svc_lr_{0};
+    std::atomic<uint32_t> last_svc_sp_{0};
     uint64_t max_svc_calls_ = 5000000;
 };
 
