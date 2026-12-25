@@ -476,13 +476,46 @@ void JniBridge32::SetupEnv32Table() {
         if (obj) env->DeleteLocalRef(obj);
         return true;
     });
-    auto do_new_object = [this](GuestCpu& cpu, int mode) {
+    auto log_and_clear_java_exc = [](JNIEnv* env, const char* where) -> bool {
+        if (!env || !env->ExceptionCheck()) return false;
+        jthrowable ex = env->ExceptionOccurred();
+        env->ExceptionClear();
+        std::string desc = "<unknown>";
+        if (ex) {
+            jclass cls = env->GetObjectClass(ex);
+            if (cls) {
+                jmethodID mid = env->GetMethodID(cls, "toString", "()Ljava/lang/String;");
+                if (mid) {
+                    auto jstr = reinterpret_cast<jstring>(env->CallObjectMethod(ex, mid));
+                    if (env->ExceptionCheck()) {
+                        env->ExceptionClear();
+                    } else if (jstr) {
+                        const char* chars = env->GetStringUTFChars(jstr, nullptr);
+                        if (chars) {
+                            desc = chars;
+                            env->ReleaseStringUTFChars(jstr, chars);
+                        }
+                        env->DeleteLocalRef(jstr);
+                    }
+                }
+                env->DeleteLocalRef(cls);
+            }
+            env->DeleteLocalRef(ex);
+        }
+        LogError("[JNI32] Java EXCEPTION in %s: %s", where, desc.c_str());
+        return true;
+    };
+
+    auto do_new_object = [this, log_and_clear_java_exc](GuestCpu& cpu, int mode) {
         JNIEnv* env = GetHostEnv();
         jclass cls = reinterpret_cast<jclass>(UnwrapObject(cpu.Regs()[1]));
         const MethodEntry* m = LookupMethod(cpu.Regs()[2]);
         if (!env || !cls || !m) { cpu.Regs()[0] = 0; return true; }
         auto args = MarshalArgs(cpu, *m, mode, mode == 0 ? 3u : cpu.Regs()[3]);
         jobject obj = env->NewObjectA(cls, m->mid, args.empty() ? nullptr : args.data());
+        if (log_and_clear_java_exc(env, ("NewObject " + m->name + m->sig).c_str())) {
+            obj = nullptr;
+        }
         cpu.Regs()[0] = WrapObject(env, obj);
         if (obj) env->DeleteLocalRef(obj);
         return true;
@@ -515,6 +548,9 @@ void JniBridge32::SetupEnv32Table() {
         std::string sig = cpu.Memory().ReadCString(cpu.Regs()[3], 512);
         jmethodID mid = (env && cls) ? env->GetMethodID(cls, name.c_str(), sig.c_str()) : nullptr;
         if (env && env->ExceptionCheck()) env->ExceptionClear();
+        if (!mid) {
+            LogWarn("[JNI32] GetMethodID('%s', '%s') -> NULL", name.c_str(), sig.c_str());
+        }
         cpu.Regs()[0] = RegisterMethod(mid, name, sig);
         return true;
     });
@@ -525,6 +561,9 @@ void JniBridge32::SetupEnv32Table() {
         std::string sig = cpu.Memory().ReadCString(cpu.Regs()[3], 512);
         jmethodID mid = (env && cls) ? env->GetStaticMethodID(cls, name.c_str(), sig.c_str()) : nullptr;
         if (env && env->ExceptionCheck()) env->ExceptionClear();
+        if (!mid) {
+            LogWarn("[JNI32] GetStaticMethodID('%s', '%s') -> NULL", name.c_str(), sig.c_str());
+        }
         cpu.Regs()[0] = RegisterMethod(mid, name, sig);
         return true;
     });
@@ -537,7 +576,7 @@ void JniBridge32::SetupEnv32Table() {
             for (int mode = 0; mode < 3; ++mode) {
                 uint32_t slot = base_slot + static_cast<uint32_t>(k * 3 + mode);
                 SetEnvSlot(slot, is_static ? "JNIEnv::CallStaticMethod" : "JNIEnv::CallMethod",
-                    [this, is_static, rk, mode](GuestCpu& cpu) {
+                    [this, is_static, rk, mode, log_and_clear_java_exc](GuestCpu& cpu) {
                         JNIEnv* env = GetHostEnv();
                         jobject target = UnwrapObject(cpu.Regs()[1]);
                         const MethodEntry* m = LookupMethod(cpu.Regs()[2]);
@@ -548,8 +587,9 @@ void JniBridge32::SetupEnv32Table() {
                         }
                         static std::atomic<int> jni_call_log_cnt{0};
                         int ci = jni_call_log_cnt.fetch_add(1);
-                        if (ci < 40) {
-                            LogInfo("[JNI32] %s.%s%s (tls=0x%08x)",
+                        if (ci < 200) {
+                            LogInfo("[JNI32] #%d %s.%s%s (tls=0x%08x)",
+                                    ci,
                                     is_static ? "CallStatic" : "Call",
                                     m->name.c_str(), m->sig.c_str(), cpu.TlsAddr());
                         }
@@ -560,34 +600,64 @@ void JniBridge32::SetupEnv32Table() {
                             case 'L': {
                                 jobject r = is_static ? env->CallStaticObjectMethodA(cls, m->mid, jp)
                                                       : env->CallObjectMethodA(target, m->mid, jp);
+                                if (log_and_clear_java_exc(env, (m->name + m->sig).c_str())) r = nullptr;
                                 cpu.Regs()[0] = WrapObject(env, r);
                                 if (r) env->DeleteLocalRef(r);
                                 break;
                             }
-                            case 'Z': cpu.Regs()[0] = (is_static ? env->CallStaticBooleanMethodA(cls, m->mid, jp) : env->CallBooleanMethodA(target, m->mid, jp)) ? 1u : 0u; break;
-                            case 'B': cpu.Regs()[0] = static_cast<uint32_t>(is_static ? env->CallStaticByteMethodA(cls, m->mid, jp) : env->CallByteMethodA(target, m->mid, jp)); break;
-                            case 'C': cpu.Regs()[0] = static_cast<uint32_t>(is_static ? env->CallStaticCharMethodA(cls, m->mid, jp) : env->CallCharMethodA(target, m->mid, jp)); break;
-                            case 'S': cpu.Regs()[0] = static_cast<uint32_t>(is_static ? env->CallStaticShortMethodA(cls, m->mid, jp) : env->CallShortMethodA(target, m->mid, jp)); break;
-                            case 'I': cpu.Regs()[0] = static_cast<uint32_t>(is_static ? env->CallStaticIntMethodA(cls, m->mid, jp) : env->CallIntMethodA(target, m->mid, jp)); break;
+                            case 'Z': {
+                                jboolean r = is_static ? env->CallStaticBooleanMethodA(cls, m->mid, jp) : env->CallBooleanMethodA(target, m->mid, jp);
+                                if (log_and_clear_java_exc(env, (m->name + m->sig).c_str())) r = JNI_FALSE;
+                                cpu.Regs()[0] = r ? 1u : 0u;
+                                break;
+                            }
+                            case 'B': {
+                                jbyte r = is_static ? env->CallStaticByteMethodA(cls, m->mid, jp) : env->CallByteMethodA(target, m->mid, jp);
+                                if (log_and_clear_java_exc(env, (m->name + m->sig).c_str())) r = 0;
+                                cpu.Regs()[0] = static_cast<uint32_t>(r);
+                                break;
+                            }
+                            case 'C': {
+                                jchar r = is_static ? env->CallStaticCharMethodA(cls, m->mid, jp) : env->CallCharMethodA(target, m->mid, jp);
+                                if (log_and_clear_java_exc(env, (m->name + m->sig).c_str())) r = 0;
+                                cpu.Regs()[0] = static_cast<uint32_t>(r);
+                                break;
+                            }
+                            case 'S': {
+                                jshort r = is_static ? env->CallStaticShortMethodA(cls, m->mid, jp) : env->CallShortMethodA(target, m->mid, jp);
+                                if (log_and_clear_java_exc(env, (m->name + m->sig).c_str())) r = 0;
+                                cpu.Regs()[0] = static_cast<uint32_t>(r);
+                                break;
+                            }
+                            case 'I': {
+                                jint r = is_static ? env->CallStaticIntMethodA(cls, m->mid, jp) : env->CallIntMethodA(target, m->mid, jp);
+                                if (log_and_clear_java_exc(env, (m->name + m->sig).c_str())) r = 0;
+                                cpu.Regs()[0] = static_cast<uint32_t>(r);
+                                break;
+                            }
                             case 'J': {
                                 uint64_t r = static_cast<uint64_t>(is_static ? env->CallStaticLongMethodA(cls, m->mid, jp) : env->CallLongMethodA(target, m->mid, jp));
+                                if (log_and_clear_java_exc(env, (m->name + m->sig).c_str())) r = 0;
                                 cpu.Regs()[0] = static_cast<uint32_t>(r & 0xFFFFFFFFu);
                                 cpu.Regs()[1] = static_cast<uint32_t>(r >> 32);
                                 break;
                             }
                             case 'F': {
                                 float r = is_static ? env->CallStaticFloatMethodA(cls, m->mid, jp) : env->CallFloatMethodA(target, m->mid, jp);
+                                if (log_and_clear_java_exc(env, (m->name + m->sig).c_str())) r = 0.0f;
                                 cpu.Regs()[0] = FloatToBits(r);
                                 break;
                             }
                             case 'D': {
                                 double r = is_static ? env->CallStaticDoubleMethodA(cls, m->mid, jp) : env->CallDoubleMethodA(target, m->mid, jp);
+                                if (log_and_clear_java_exc(env, (m->name + m->sig).c_str())) r = 0.0;
                                 DoubleToRegs(r, cpu.Regs()[0], cpu.Regs()[1]);
                                 break;
                             }
                             case 'V':
                                 if (is_static) env->CallStaticVoidMethodA(cls, m->mid, jp);
                                 else env->CallVoidMethodA(target, m->mid, jp);
+                                log_and_clear_java_exc(env, (m->name + m->sig).c_str());
                                 break;
                         }
                         return true;
@@ -606,6 +676,9 @@ void JniBridge32::SetupEnv32Table() {
         std::string sig = cpu.Memory().ReadCString(cpu.Regs()[3], 256);
         jfieldID fid = (env && cls) ? env->GetFieldID(cls, name.c_str(), sig.c_str()) : nullptr;
         if (env && env->ExceptionCheck()) env->ExceptionClear();
+        if (!fid) {
+            LogWarn("[JNI32] GetFieldID('%s', '%s') -> NULL", name.c_str(), sig.c_str());
+        }
         cpu.Regs()[0] = RegisterField(fid, name, sig);
         return true;
     });
@@ -616,6 +689,9 @@ void JniBridge32::SetupEnv32Table() {
         std::string sig = cpu.Memory().ReadCString(cpu.Regs()[3], 256);
         jfieldID fid = (env && cls) ? env->GetStaticFieldID(cls, name.c_str(), sig.c_str()) : nullptr;
         if (env && env->ExceptionCheck()) env->ExceptionClear();
+        if (!fid) {
+            LogWarn("[JNI32] GetStaticFieldID('%s', '%s') -> NULL", name.c_str(), sig.c_str());
+        }
         cpu.Regs()[0] = RegisterField(fid, name, sig);
         return true;
     });

@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <ctime>
+#include <exception>
 
 namespace blhost {
 
@@ -452,25 +453,36 @@ void PthreadManager::RegisterThunks() {
 
         size_t proc_base = 4 + region.slot_index * 4;
         wt->thread = std::thread([this, wt, region, proc_base, start_routine, arg]() {
-            GuestCpu worker_cpu(
-                memory_,
-                [this](GuestCpu& c, uint32_t swi) { return thunks_.DispatchSvc(c, swi); },
-                shared_monitor_,
-                proc_base,
-                region.stack_top,
-                region.tls_addr,
-                region.errno_addr);
-            worker_cpu.SetMaxSvcCalls(worker_max_svc_calls_.load());
-            {
-                std::lock_guard<std::mutex> slk(state_mutex_);
-                wt->cpu = &worker_cpu;
-            }
+            GuestCallResult res{};
+            try {
+                GuestCpu worker_cpu(
+                    memory_,
+                    [this](GuestCpu& c, uint32_t swi) { return thunks_.DispatchSvc(c, swi); },
+                    shared_monitor_,
+                    proc_base,
+                    region.stack_top,
+                    region.tls_addr,
+                    region.errno_addr);
+                worker_cpu.SetMaxSvcCalls(worker_max_svc_calls_.load());
+                {
+                    std::lock_guard<std::mutex> slk(state_mutex_);
+                    wt->cpu = &worker_cpu;
+                }
 
-            auto res = worker_cpu.CallGuestFunction(start_routine, arg);
-            if (!res.ok) {
-                LogWarn("Worker thread tid=0x%08x ended with error: %s", wt->tid, res.error.c_str());
-            }
-            {
+                res = worker_cpu.CallGuestFunction(start_routine, arg);
+                if (!res.ok) {
+                    LogError("Worker thread tid=0x%08x ended with error: %s", wt->tid, res.error.c_str());
+                }
+                {
+                    std::lock_guard<std::mutex> slk(state_mutex_);
+                    wt->cpu = nullptr;
+                }
+            } catch (const std::exception& e) {
+                LogError("Worker thread tid=0x%08x C++ EXCEPTION: %s", wt->tid, e.what());
+                std::lock_guard<std::mutex> slk(state_mutex_);
+                wt->cpu = nullptr;
+            } catch (...) {
+                LogError("Worker thread tid=0x%08x UNKNOWN C++ EXCEPTION!", wt->tid);
                 std::lock_guard<std::mutex> slk(state_mutex_);
                 wt->cpu = nullptr;
             }

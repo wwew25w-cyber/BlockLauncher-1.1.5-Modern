@@ -6,12 +6,14 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <mutex>
 #include <signal.h>
 #include <sys/stat.h>
 #include <ucontext.h>
 #include <unistd.h>
+#include <unwind.h>
 
 namespace blhost {
 
@@ -79,6 +81,43 @@ void WriteHex64Raw(int fd, uint64_t val) {
     WriteStrRaw(fd, buf);
 }
 
+struct CrashBacktraceState {
+    uintptr_t frames[18];
+    int count = 0;
+};
+
+_Unwind_Reason_Code CrashUnwindCb(struct _Unwind_Context* ctx, void* arg) {
+    auto* st = static_cast<CrashBacktraceState*>(arg);
+    uintptr_t pc = _Unwind_GetIP(ctx);
+    if (pc && st->count < 18) {
+        st->frames[st->count++] = pc;
+    }
+    return st->count >= 18 ? _URC_END_OF_STACK : _URC_NO_REASON;
+}
+
+void WriteSymbolFrame(int fd, int idx, uintptr_t addr) {
+    WriteStrRaw(fd, "  #");
+    char idx_buf[4] = {static_cast<char>('0' + (idx / 10)), static_cast<char>('0' + (idx % 10)), ' ', '\0'};
+    WriteStrRaw(fd, idx_buf);
+    WriteHex64Raw(fd, static_cast<uint64_t>(addr));
+    Dl_info dli{};
+    if (dladdr(reinterpret_cast<void*>(addr), &dli)) {
+        if (dli.dli_fname) {
+            const char* base = strrchr(dli.dli_fname, '/');
+            WriteStrRaw(fd, " ");
+            WriteStrRaw(fd, base ? base + 1 : dli.dli_fname);
+            WriteStrRaw(fd, "+");
+            WriteHex64Raw(fd, static_cast<uint64_t>(addr - reinterpret_cast<uintptr_t>(dli.dli_fbase)));
+        }
+        if (dli.dli_sname) {
+            WriteStrRaw(fd, " (");
+            WriteStrRaw(fd, dli.dli_sname);
+            WriteStrRaw(fd, ")");
+        }
+    }
+    WriteStrRaw(fd, "\n");
+}
+
 void NativeCrashHandler(int sig, siginfo_t* info, void* uctx_void) {
     if (g_crash_file_path[0] != '\0') {
         int fd = open(g_crash_file_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -98,13 +137,18 @@ void NativeCrashHandler(int sig, siginfo_t* info, void* uctx_void) {
                 WriteHex64Raw(fd, uc->uc_mcontext.sp);
                 WriteStrRaw(fd, "\nLR (x30): ");
                 WriteHex64Raw(fd, uc->uc_mcontext.regs[30]);
-                WriteStrRaw(fd, "\nX0: ");
-                WriteHex64Raw(fd, uc->uc_mcontext.regs[0]);
-                WriteStrRaw(fd, "\nX1: ");
-                WriteHex64Raw(fd, uc->uc_mcontext.regs[1]);
                 WriteStrRaw(fd, "\n");
+                WriteStrRaw(fd, "PC/LR symbols:\n");
+                WriteSymbolFrame(fd, 0, static_cast<uintptr_t>(uc->uc_mcontext.pc));
+                WriteSymbolFrame(fd, 1, static_cast<uintptr_t>(uc->uc_mcontext.regs[30]));
             }
 #endif
+            CrashBacktraceState bt{};
+            _Unwind_Backtrace(&CrashUnwindCb, &bt);
+            WriteStrRaw(fd, "Backtrace:\n");
+            for (int i = 0; i < bt.count; ++i) {
+                WriteSymbolFrame(fd, i, bt.frames[i]);
+            }
             close(fd);
         }
     }

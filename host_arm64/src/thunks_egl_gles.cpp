@@ -5,6 +5,7 @@
 #include <GLES2/gl2ext.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <vector>
 
@@ -100,7 +101,13 @@ uint32_t EglGlesBridge::FindProcAddress(const std::string& name) {
     }
     uint32_t sym = thunks_.Resolve(name);
     if (sym) return sym;
-    LogWarn("[EGL/GLES] Unknown eglGetProcAddress('%s') -> 0", name.c_str());
+    static std::atomic<int> unk_gl_cnt{0};
+    int n = unk_gl_cnt.fetch_add(1);
+    if (n < 5) {
+        LogWarn("[EGL/GLES] Unknown eglGetProcAddress('%s') -> 0", name.c_str());
+    } else if (n == 5) {
+        LogInfo("[EGL/GLES] Suppressing further optional extension eglGetProcAddress warnings");
+    }
     return 0;
 }
 
