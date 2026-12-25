@@ -66,16 +66,19 @@ void GuestMemory::InitTlsBlock(uint32_t tls_addr, uint32_t thread_id_val) {
 }
 
 void GuestMemory::InitBionicDataTables() {
-    // 1. __stack_chk_guard
+    // 1. __stack_chk_guard (uintptr_t variable)
     Write32(kStackChkGuardAddr, kStackCanary);
 
-    // 2. __sF[3] (zeroed except distinct magic markers so stdin/stdout/stderr are identifiable)
-    Write32(kSfArrayAddr + 0 * kSfEntrySize, 0xF1000000u);
-    Write32(kSfArrayAddr + 1 * kSfEntrySize, 0xF1000001u);
-    Write32(kSfArrayAddr + 2 * kSfEntrySize, 0xF1000002u);
+    // 2. __sF[3] (array of 3 Bionic struct __sFILE, 84 bytes each; short _file is at offset +14)
+    for (uint32_t i = 0; i < 3; ++i) {
+        uint32_t base = kSfArrayAddr + i * kSfEntrySize;
+        Write16(base + 12, 0);                        // _flags
+        Write16(base + 14, static_cast<uint16_t>(i)); // _file (0=stdin, 1=stdout, 2=stderr)
+    }
 
-    // 3. _ctype_[257] — BSD/Android Bionic bit flags:
-    //    _U=0x01, _L=0x02, _N=0x04, _S=0x08, _P=0x10, _C=0x20, _X=0x40, _B=0x80
+    // 3. _ctype_ is `extern const char *_ctype_;` in Android Bionic!
+    // Store 4-byte pointer at kCtypeTableAddr pointing to 257-byte table at kCtypeTableAddr + 0x100
+    const uint32_t ctype_data_addr = kCtypeTableAddr + 0x100u;
     uint8_t ctype_tab[257] = {0};
     for (int c = 0; c < 256; ++c) {
         uint8_t flags = 0;
@@ -89,9 +92,12 @@ void GuestMemory::InitBionicDataTables() {
         if (c == ' ') flags |= 0x80;
         ctype_tab[c + 1] = flags;
     }
-    WriteBytes(kCtypeTableAddr, ctype_tab, sizeof(ctype_tab));
+    WriteBytes(ctype_data_addr, ctype_tab, sizeof(ctype_tab));
+    Write32(kCtypeTableAddr, ctype_data_addr);
 
-    // 4. _tolower_tab_[257] and _toupper_tab_[257] (int16_t indexed by c + 1)
+    // 4. _tolower_tab_ and _toupper_tab_ are `extern const short *` pointers in Android Bionic!
+    const uint32_t tolower_data_addr = kTolowerTableAddr + 0x100u;
+    const uint32_t toupper_data_addr = kToupperTableAddr + 0x100u;
     int16_t tolower_tab[257];
     int16_t toupper_tab[257];
     tolower_tab[0] = -1;
@@ -100,8 +106,10 @@ void GuestMemory::InitBionicDataTables() {
         tolower_tab[c + 1] = static_cast<int16_t>((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c);
         toupper_tab[c + 1] = static_cast<int16_t>((c >= 'a' && c <= 'z') ? (c - 'a' + 'A') : c);
     }
-    WriteBytes(kTolowerTableAddr, tolower_tab, sizeof(tolower_tab));
-    WriteBytes(kToupperTableAddr, toupper_tab, sizeof(toupper_tab));
+    WriteBytes(tolower_data_addr, tolower_tab, sizeof(tolower_tab));
+    Write32(kTolowerTableAddr, tolower_data_addr);
+    WriteBytes(toupper_data_addr, toupper_tab, sizeof(toupper_tab));
+    Write32(kToupperTableAddr, toupper_data_addr);
 }
 
 GuestMemory::ThreadRegion GuestMemory::AllocThreadRegion() {

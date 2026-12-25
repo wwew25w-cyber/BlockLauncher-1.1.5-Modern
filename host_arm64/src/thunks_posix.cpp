@@ -76,10 +76,8 @@ inline void DoubleToRegs(double d, uint32_t& lo, uint32_t& hi) {
 struct PosixState {
     std::mutex mutex;
 
-    uint32_t next_file_id = 0x51000001u;
     std::unordered_map<uint32_t, FILE*> files;
 
-    uint32_t next_dir_id = 0x52000001u;
     std::unordered_map<uint32_t, DIR*> dirs;
     std::unordered_map<uint32_t, uint32_t> dir_dirent_bufs;
 
@@ -91,6 +89,14 @@ struct PosixState {
     uint32_t static_locale_buf = 0;
     std::unordered_map<int, uint32_t> strerror_cache;
 
+    static void SyncFileFlags(GuestMemory& mem, uint32_t g_fp, FILE* fp) {
+        if (!g_fp || !fp) return;
+        uint16_t flags = 0;
+        if (std::feof(fp)) flags |= 0x0020u;   // Bionic __SEOF
+        if (std::ferror(fp)) flags |= 0x0040u; // Bionic __SERR
+        mem.Write16(g_fp + 12, flags);
+    }
+
     FILE* LookupFile(uint32_t guest_fp) {
         if (guest_fp == GuestMemory::kSfArrayAddr + 0 * GuestMemory::kSfEntrySize) return stdin;
         if (guest_fp == GuestMemory::kSfArrayAddr + 1 * GuestMemory::kSfEntrySize) return stdout;
@@ -100,17 +106,29 @@ struct PosixState {
         return it != files.end() ? it->second : nullptr;
     }
 
-    uint32_t RegisterFile(FILE* fp) {
+    uint32_t RegisterFile(GuestMemory& mem, FILE* fp) {
         if (!fp) return 0;
+        uint32_t g_fp = mem.GuestCalloc(1, GuestMemory::kSfEntrySize);
+        if (!g_fp) return 0;
+        int fd = ::fileno(fp);
+        mem.Write16(g_fp + 12, 0);
+        mem.Write16(g_fp + 14, static_cast<uint16_t>(static_cast<int16_t>(fd)));
         std::lock_guard<std::mutex> lock(mutex);
-        uint32_t id = next_file_id++;
-        files[id] = fp;
-        return id;
+        files[g_fp] = fp;
+        return g_fp;
     }
 
-    void UnregisterFile(uint32_t id) {
-        std::lock_guard<std::mutex> lock(mutex);
-        files.erase(id);
+    void UnregisterFile(GuestMemory& mem, uint32_t id) {
+        bool should_free = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            auto it = files.find(id);
+            if (it != files.end()) {
+                files.erase(it);
+                should_free = true;
+            }
+        }
+        if (should_free) mem.GuestFree(id);
     }
 
     sem_t* GetOrCreateSem(uint32_t guest_sem_addr, unsigned int init_val = 0) {
@@ -187,7 +205,7 @@ void RegisterPosixThunks(ThunkRegistry& thunks) {
         std::string mode = cpu.Memory().ReadCString(cpu.Regs()[1], 32);
         FILE* fp = std::fopen(path.c_str(), mode.c_str());
         if (!fp) SetGuestErrno(cpu, errno);
-        cpu.Regs()[0] = state->RegisterFile(fp);
+        cpu.Regs()[0] = state->RegisterFile(cpu.Memory(), fp);
         return true;
     });
     thunks.RegisterThunk("fdopen", [state](GuestCpu& cpu) {
@@ -195,7 +213,7 @@ void RegisterPosixThunks(ThunkRegistry& thunks) {
         std::string mode = cpu.Memory().ReadCString(cpu.Regs()[1], 32);
         FILE* fp = ::fdopen(fd, mode.c_str());
         if (!fp) SetGuestErrno(cpu, errno);
-        cpu.Regs()[0] = state->RegisterFile(fp);
+        cpu.Regs()[0] = state->RegisterFile(cpu.Memory(), fp);
         return true;
     });
     thunks.RegisterThunk("fclose", [state](GuestCpu& cpu) {
@@ -206,7 +224,7 @@ void RegisterPosixThunks(ThunkRegistry& thunks) {
             return true;
         }
         int r = (fp == stdin || fp == stdout || fp == stderr) ? 0 : std::fclose(fp);
-        state->UnregisterFile(id);
+        state->UnregisterFile(cpu.Memory(), id);
         cpu.Regs()[0] = static_cast<uint32_t>(r);
         return true;
     });
@@ -214,7 +232,8 @@ void RegisterPosixThunks(ThunkRegistry& thunks) {
         uint32_t dst = cpu.Regs()[0];
         size_t sz = cpu.Regs()[1];
         size_t nmemb = cpu.Regs()[2];
-        FILE* fp = state->LookupFile(cpu.Regs()[3]);
+        uint32_t g_fp = cpu.Regs()[3];
+        FILE* fp = state->LookupFile(g_fp);
         if (!fp || sz == 0 || nmemb == 0) {
             cpu.Regs()[0] = 0;
             return true;
@@ -223,6 +242,7 @@ void RegisterPosixThunks(ThunkRegistry& thunks) {
         std::vector<uint8_t> buf(total);
         size_t got = std::fread(buf.data(), sz, nmemb, fp);
         if (got > 0) cpu.Memory().WriteBytes(dst, buf.data(), got * sz);
+        PosixState::SyncFileFlags(cpu.Memory(), g_fp, fp);
         cpu.Regs()[0] = static_cast<uint32_t>(got);
         return true;
     });
@@ -230,7 +250,8 @@ void RegisterPosixThunks(ThunkRegistry& thunks) {
         uint32_t src = cpu.Regs()[0];
         size_t sz = cpu.Regs()[1];
         size_t nmemb = cpu.Regs()[2];
-        FILE* fp = state->LookupFile(cpu.Regs()[3]);
+        uint32_t g_fp = cpu.Regs()[3];
+        FILE* fp = state->LookupFile(g_fp);
         if (!fp || sz == 0 || nmemb == 0) {
             cpu.Regs()[0] = 0;
             return true;
@@ -244,21 +265,28 @@ void RegisterPosixThunks(ThunkRegistry& thunks) {
             cpu.Regs()[0] = static_cast<uint32_t>(nmemb);
         } else {
             cpu.Regs()[0] = static_cast<uint32_t>(std::fwrite(buf.data(), sz, nmemb, fp));
+            PosixState::SyncFileFlags(cpu.Memory(), g_fp, fp);
         }
         return true;
     });
     thunks.RegisterThunk("fseek", [state](GuestCpu& cpu) {
-        FILE* fp = state->LookupFile(cpu.Regs()[0]);
+        uint32_t g_fp = cpu.Regs()[0];
+        FILE* fp = state->LookupFile(g_fp);
         long off = static_cast<int32_t>(cpu.Regs()[1]);
         int whence = static_cast<int>(cpu.Regs()[2]);
-        cpu.Regs()[0] = fp ? static_cast<uint32_t>(std::fseek(fp, off, whence)) : static_cast<uint32_t>(-1);
+        int r = fp ? std::fseek(fp, off, whence) : -1;
+        if (fp) PosixState::SyncFileFlags(cpu.Memory(), g_fp, fp);
+        cpu.Regs()[0] = static_cast<uint32_t>(r);
         return true;
     });
     thunks.RegisterThunk("fseeko", [state](GuestCpu& cpu) {
-        FILE* fp = state->LookupFile(cpu.Regs()[0]);
+        uint32_t g_fp = cpu.Regs()[0];
+        FILE* fp = state->LookupFile(g_fp);
         off_t off = static_cast<int32_t>(cpu.Regs()[1]);
         int whence = static_cast<int>(cpu.Regs()[2]);
-        cpu.Regs()[0] = fp ? static_cast<uint32_t>(::fseeko(fp, off, whence)) : static_cast<uint32_t>(-1);
+        int r = fp ? ::fseeko(fp, off, whence) : -1;
+        if (fp) PosixState::SyncFileFlags(cpu.Memory(), g_fp, fp);
+        cpu.Regs()[0] = static_cast<uint32_t>(r);
         return true;
     });
     thunks.RegisterThunk("ftell", [state](GuestCpu& cpu) {
@@ -287,33 +315,44 @@ void RegisterPosixThunks(ThunkRegistry& thunks) {
         return true;
     });
     thunks.RegisterThunk("rewind", [state](GuestCpu& cpu) {
-        FILE* fp = state->LookupFile(cpu.Regs()[0]);
-        if (fp) std::rewind(fp);
+        uint32_t g_fp = cpu.Regs()[0];
+        FILE* fp = state->LookupFile(g_fp);
+        if (fp) {
+            std::rewind(fp);
+            PosixState::SyncFileFlags(cpu.Memory(), g_fp, fp);
+        }
         return true;
     });
     auto fgetc_fn = [state](GuestCpu& cpu) {
-        FILE* fp = state->LookupFile(cpu.Regs()[0]);
-        cpu.Regs()[0] = fp ? static_cast<uint32_t>(std::fgetc(fp)) : static_cast<uint32_t>(EOF);
+        uint32_t g_fp = cpu.Regs()[0];
+        FILE* fp = state->LookupFile(g_fp);
+        int ch = fp ? std::fgetc(fp) : EOF;
+        if (fp) PosixState::SyncFileFlags(cpu.Memory(), g_fp, fp);
+        cpu.Regs()[0] = static_cast<uint32_t>(ch);
         return true;
     };
     thunks.RegisterThunk("fgetc", fgetc_fn);
     thunks.RegisterThunk("getc", fgetc_fn);
     thunks.RegisterThunk("ungetc", [state](GuestCpu& cpu) {
-        FILE* fp = state->LookupFile(cpu.Regs()[1]);
-        cpu.Regs()[0] = fp ? static_cast<uint32_t>(std::ungetc(static_cast<int>(cpu.Regs()[0]), fp))
-                           : static_cast<uint32_t>(EOF);
+        uint32_t g_fp = cpu.Regs()[1];
+        FILE* fp = state->LookupFile(g_fp);
+        int r = fp ? std::ungetc(static_cast<int>(cpu.Regs()[0]), fp) : EOF;
+        if (fp) PosixState::SyncFileFlags(cpu.Memory(), g_fp, fp);
+        cpu.Regs()[0] = static_cast<uint32_t>(r);
         return true;
     });
     thunks.RegisterThunk("fgets", [state](GuestCpu& cpu) {
         uint32_t dst = cpu.Regs()[0];
         int sz = static_cast<int>(cpu.Regs()[1]);
-        FILE* fp = state->LookupFile(cpu.Regs()[2]);
+        uint32_t g_fp = cpu.Regs()[2];
+        FILE* fp = state->LookupFile(g_fp);
         if (!fp || sz <= 0) {
             cpu.Regs()[0] = 0;
             return true;
         }
         std::vector<char> buf(static_cast<size_t>(sz), 0);
         char* r = std::fgets(buf.data(), sz, fp);
+        PosixState::SyncFileFlags(cpu.Memory(), g_fp, fp);
         if (!r) {
             cpu.Regs()[0] = 0;
         } else {
@@ -681,11 +720,20 @@ void RegisterPosixThunks(ThunkRegistry& thunks) {
             cpu.Regs()[0] = 0;
             return true;
         }
+        uint32_t g_dir = cpu.Memory().GuestCalloc(1, 32);
+        uint32_t g_buf = cpu.Memory().GuestMalloc(280, 8);
+        if (!g_dir || !g_buf) {
+            if (g_dir) cpu.Memory().GuestFree(g_dir);
+            if (g_buf) cpu.Memory().GuestFree(g_buf);
+            ::closedir(d);
+            cpu.Regs()[0] = 0;
+            return true;
+        }
+        cpu.Memory().Write32(g_dir, static_cast<uint32_t>(::dirfd(d)));
         std::lock_guard<std::mutex> lock(state->mutex);
-        uint32_t id = state->next_dir_id++;
-        state->dirs[id] = d;
-        state->dir_dirent_bufs[id] = cpu.Memory().GuestMalloc(280, 8);
-        cpu.Regs()[0] = id;
+        state->dirs[g_dir] = d;
+        state->dir_dirent_bufs[g_dir] = g_buf;
+        cpu.Regs()[0] = g_dir;
         return true;
     });
     thunks.RegisterThunk("readdir", [state](GuestCpu& cpu) {
@@ -738,6 +786,7 @@ void RegisterPosixThunks(ThunkRegistry& thunks) {
             }
         }
         if (buf_addr) cpu.Memory().GuestFree(buf_addr);
+        if (d) cpu.Memory().GuestFree(id);
         cpu.Regs()[0] = d ? static_cast<uint32_t>(::closedir(d)) : static_cast<uint32_t>(-1);
         return true;
     });
