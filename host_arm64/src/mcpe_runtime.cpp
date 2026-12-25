@@ -374,7 +374,7 @@ bool McpeRuntime::Boot(JavaVM* vm64,
             if (handle == 0) {
                 uint32_t gl = egl_gles_->FindProcAddress(sym);
                 if (gl) return gl;
-                return thunks_->FindThunkAddress(sym);
+                return thunks_->Resolve(sym);
             }
             return 0;
         });

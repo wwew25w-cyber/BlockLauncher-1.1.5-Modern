@@ -586,10 +586,13 @@ void AndroidBridge::RegisterThunks() {
         int fd = -1;
         int events = 0;
         void* data64 = nullptr;
-        int ident = ::ALooper_pollAll(timeout,
-                                      out_fd_ptr ? &fd : nullptr,
-                                      out_ev_ptr ? &events : nullptr,
-                                      out_data_ptr ? &data64 : nullptr);
+        int ident = ALOOPER_POLL_TIMEOUT;
+        do {
+            ident = ::ALooper_pollOnce(timeout,
+                                       out_fd_ptr ? &fd : nullptr,
+                                       out_ev_ptr ? &events : nullptr,
+                                       out_data_ptr ? &data64 : nullptr);
+        } while (ident == ALOOPER_POLL_CALLBACK);
         if (out_fd_ptr) memory_.Write32(out_fd_ptr, static_cast<uint32_t>(fd));
         if (out_ev_ptr) memory_.Write32(out_ev_ptr, static_cast<uint32_t>(events));
         if (out_data_ptr) {

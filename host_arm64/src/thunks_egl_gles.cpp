@@ -98,7 +98,7 @@ uint32_t EglGlesBridge::FindProcAddress(const std::string& name) {
         auto it = gl_trampolines_.find(name);
         if (it != gl_trampolines_.end()) return it->second;
     }
-    uint32_t sym = thunks_.FindThunkAddress(name);
+    uint32_t sym = thunks_.Resolve(name);
     if (sym) return sym;
     LogWarn("[EGL/GLES] Unknown eglGetProcAddress('%s') -> 0", name.c_str());
     return 0;
