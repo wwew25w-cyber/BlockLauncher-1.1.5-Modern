@@ -610,14 +610,27 @@ public class ScriptManager {
 			}
 			requestReloadAllScripts = false;
 			System.out.println("BlockLauncher is loading scripts");
+			if (androidContext != null) {
+				net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(androidContext,
+						"ScriptManager.frameCallback(): loading " + enabledScripts.size()
+								+ " enabled script(s): " + enabledScripts);
+			}
 			try {
 				if (!new File("/sdcard/mcpelauncher_do_not_create_placeholder_blocks").exists()) {
 					nativeDefinePlaceholderBlocks();
 				}
 				MobEffect.initIds();
 				loadEnabledScripts();
+				if (androidContext != null) {
+					net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(androidContext,
+							"ScriptManager.frameCallback(): loaded " + scripts.size() + " script(s) into Rhino!");
+				}
 				//nativeArmorAddQueuedTextures();
 			} catch (Exception e) {
+				if (androidContext != null) {
+					net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(androidContext,
+							"ScriptManager.frameCallback() ERROR: " + e);
+				}
 				dumpScriptError(e);
 				reportScriptError(null, e);
 			}

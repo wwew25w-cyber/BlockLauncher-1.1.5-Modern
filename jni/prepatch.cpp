@@ -87,7 +87,12 @@ bool bl_patch_got(soinfo2* mcpelibhandle, void* original, void* newptr) {
 	}
 	bool got_success = false;
 	void** got_rw = (void**) bl_marauder_translation_function((void*) got);
+	uintptr_t mod_end = ((uintptr_t) mcpelibhandle->base) + mcpelibhandle->size;
 	for (int i = 0; i < 0x10000; i++) {
+		uintptr_t cur = (uintptr_t) &got[i];
+		if (mod_end > (uintptr_t) mcpelibhandle->base && cur + sizeof(void*) > mod_end) {
+			break;
+		}
 		if (got[i] == original) {
 			got_rw[i] = newptr;
 			got_success = true;
@@ -95,7 +100,7 @@ bool bl_patch_got(soinfo2* mcpelibhandle, void* original, void* newptr) {
 		}
 	}
 	if (!got_success) {
-		__android_log_print(ANDROID_LOG_ERROR, "BlockLauncher", "can't find pointer in GOT");
+		__android_log_print(ANDROID_LOG_ERROR, "BlockLauncher", "can't find pointer %p in GOT (got=%p)", original, got);
 		return false;
 	}
 	return true;
@@ -120,13 +125,20 @@ JNIEXPORT void JNICALL Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativePr
   (JNIEnv *env, jclass clazz, jboolean signalhandler, jobject activity, jboolean limitedPrepatch) {
 	if (bl_hasinit_prepatch) return;
 	void* mcpelibhandle = dlopen("libminecraftpe.so", RTLD_LAZY);
+	__android_log_print(ANDROID_LOG_INFO, "BlockLauncher", "nativePrePatch: mcpelibhandle=%p", mcpelibhandle);
+	if (!mcpelibhandle) {
+		__android_log_print(ANDROID_LOG_ERROR, "BlockLauncher", "nativePrePatch: dlopen(libminecraftpe.so) returned NULL!");
+		return;
+	}
 #ifndef MCPELAUNCHER_LITE
 	bl_setmcpelibhandle(mcpelibhandle);
 #endif
 	void* readAssetFile = (void*) dobby_dlsym(mcpelibhandle, "_ZN19AppPlatform_android13readAssetFileERKSs");
 	void* readAssetFileToHook = (void*) dobby_dlsym(mcpelibhandle, "_ZN21AppPlatform_android2313readAssetFileERKSs");
-	void* tempPtr;
-	mcpelauncher_hook(readAssetFileToHook, readAssetFile, &tempPtr);
+	if (readAssetFile && readAssetFileToHook) {
+		void* tempPtr;
+		mcpelauncher_hook(readAssetFileToHook, readAssetFile, &tempPtr);
+	}
 
 	setupIsModded(mcpelibhandle);
 
@@ -149,6 +161,7 @@ JNIEXPORT void JNICALL Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativePr
 	bl_prepatch_fakeassets((soinfo2*) mcpelibhandle);
 #endif
 	bl_hasinit_prepatch = 1;
+	__android_log_print(ANDROID_LOG_INFO, "BlockLauncher", "nativePrePatch COMPLETE!");
 }
 
 enum {

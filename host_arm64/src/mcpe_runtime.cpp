@@ -684,6 +684,18 @@ GuestCallResult McpeRuntime::CallBlJni(const std::string& symbol_name, const std
         r.ok = true;
         return r;
     }
+    static std::atomic<int> valid_item_logs{0};
+    const bool trace_call =
+        (symbol_name == "Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativePrePatch" ||
+         symbol_name == "Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeSetupHooks" ||
+         symbol_name == "Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeRequestFrameCallback" ||
+         symbol_name == "Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeDefinePlaceholderBlocks" ||
+         symbol_name == "Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeGetItemIdCount" ||
+         (symbol_name == "Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeIsValidItem" &&
+          valid_item_logs.fetch_add(1) < 3));
+    if (trace_call) {
+        LogInfo("[BL-JNI] Calling %s @ 0x%08x (args=%zu)...", symbol_name.c_str(), fn, args.size());
+    }
     if (GuestCpu* active = GuestCpu::CurrentThreadCpu()) {
         r = active->CallGuestFunctionArgs(fn, args);
     } else {
@@ -693,6 +705,8 @@ GuestCallResult McpeRuntime::CallBlJni(const std::string& symbol_name, const std
     }
     if (!r.ok) {
         LogError("[BL-JNI] %s (0x%08x) FAILED: %s", symbol_name.c_str(), fn, r.error.c_str());
+    } else if (trace_call) {
+        LogInfo("[BL-JNI] %s -> OK r0=0x%08x", symbol_name.c_str(), r.r0);
     }
     return r;
 }

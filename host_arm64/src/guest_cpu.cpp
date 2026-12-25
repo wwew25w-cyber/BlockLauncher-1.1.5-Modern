@@ -472,7 +472,7 @@ GuestCallResult GuestCpu::CallGuestFunctionArgs(uint32_t fn_addr,
     active_slot_ = prev_slot;
     current_sp_ = prev_sp;
     tl_current_cpu = prev_tl;
-    if (prev_slot && res.ok) {
+    if (prev_slot) {
         last_error_ = prev_err;
         returned_cleanly_ = prev_returned;
     }

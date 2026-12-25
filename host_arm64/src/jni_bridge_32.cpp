@@ -603,12 +603,34 @@ void JniBridge32::SetupEnv32Table() {
                             return true;
                         }
                         static std::atomic<int> jni_call_log_cnt{0};
-                        int ci = jni_call_log_cnt.fetch_add(1);
-                        if (ci < 200) {
-                            LogInfo("[JNI32] #%d %s.%s%s (tls=0x%08x)",
-                                    ci,
-                                    is_static ? "CallStatic" : "Call",
-                                    m->name.c_str(), m->sig.c_str(), cpu.TlsAddr());
+                        static std::atomic<int> audio_write_log_cnt{0};
+                        static std::atomic<int> bl_cb_log_cnt{0};
+                        const bool is_audio_write = (m->name == "write" && m->sig == "([BI)V");
+                        const bool is_bl_cb = is_static && (
+                                m->name == "frameCallback" ||
+                                m->name == "selectLevelCallback" ||
+                                m->name == "setLevelCallback" ||
+                                m->name == "useItemOnCallback" ||
+                                m->name == "chatCallback" ||
+                                m->name == "leaveGameCallback");
+                        if (is_bl_cb) {
+                            int bi = bl_cb_log_cnt.fetch_add(1);
+                            if (bi < 25) {
+                                LogInfo("[JNI32/BL] #%d CallStatic.%s%s (tls=0x%08x)",
+                                        bi, m->name.c_str(), m->sig.c_str(), cpu.TlsAddr());
+                            }
+                        } else if (is_audio_write) {
+                            if (audio_write_log_cnt.fetch_add(1) < 2) {
+                                LogInfo("[JNI32] Call.write([BI)V (suppressing further audio writes)");
+                            }
+                        } else if (m->name != "tickCallback") {
+                            int ci = jni_call_log_cnt.fetch_add(1);
+                            if (ci < 120) {
+                                LogInfo("[JNI32] #%d %s.%s%s (tls=0x%08x)",
+                                        ci,
+                                        is_static ? "CallStatic" : "Call",
+                                        m->name.c_str(), m->sig.c_str(), cpu.TlsAddr());
+                            }
                         }
                         auto args = MarshalArgs(cpu, *m, mode, mode == 0 ? 3u : cpu.Regs()[3]);
                         const jvalue* jp = args.empty() ? nullptr : args.data();

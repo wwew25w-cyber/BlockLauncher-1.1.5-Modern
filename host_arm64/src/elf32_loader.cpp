@@ -79,6 +79,13 @@ Elf32Module* Elf32Loader::FindModuleByHandle(uint32_t handle) {
 }
 
 uint32_t Elf32Loader::FindGlobalSymbol(const std::string& name) const {
+    auto sit = global_sym_entries_.find(name);
+    if (sit != global_sym_entries_.end()) {
+        uint32_t load_bias = sit->second.first;
+        uint32_t sym_entry = sit->second.second;
+        uint32_t live_st_value = memory_.Read32(sym_entry + 4u);
+        return load_bias + live_st_value;
+    }
     auto it = global_exports_.find(name);
     return it != global_exports_.end() ? it->second : 0;
 }
@@ -90,6 +97,11 @@ uint32_t Elf32Loader::FindSymbolInModule(uint32_t handle, const std::string& nam
     }
     for (const auto& m : modules_) {
         if (m->handle == handle) {
+            auto sit = m->sym_entry_addrs.find(name);
+            if (sit != m->sym_entry_addrs.end()) {
+                uint32_t live_st_value = memory_.Read32(sit->second + 4u);
+                return m->load_bias + live_st_value;
+            }
             auto it = m->exports.find(name);
             return it != m->exports.end() ? it->second : 0;
         }
@@ -368,13 +380,16 @@ Elf32Module* Elf32Loader::LoadModule(const std::string& path, std::string* err_o
 
             std::string name = memory_.ReadCString(strtab_addr + sym.st_name, 2048);
             if (name.empty()) continue;
+            uint32_t sym_entry_addr = symtab_addr + i * static_cast<uint32_t>(sizeof(Elf32_Sym));
             uint32_t addr = load_bias + sym.st_value;
             mod->exports[name] = addr;
+            mod->sym_entry_addrs[name] = sym_entry_addr;
 
             bool is_strong = (bind == STB_GLOBAL);
             auto it = global_exports_.find(name);
             if (it == global_exports_.end() || (is_strong && !global_export_is_strong_[name])) {
                 global_exports_[name] = addr;
+                global_sym_entries_[name] = {load_bias, sym_entry_addr};
                 global_export_is_strong_[name] = is_strong;
             }
         }

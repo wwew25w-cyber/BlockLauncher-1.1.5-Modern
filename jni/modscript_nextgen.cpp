@@ -261,11 +261,20 @@ struct bl_vtable_indexes_nextgen_cpp {
 
 static bl_vtable_indexes_nextgen_cpp vtable_indexes;
 
+static unsigned int bl_elfsym_size(void* handle, const char* name) {
+	Elf_Sym* sym = dobby_elfsym(handle, name);
+	if (!sym) {
+		__android_log_print(ANDROID_LOG_ERROR, "BlockLauncher", "dobby_elfsym NULL for %s", name);
+		return 0;
+	}
+	return sym->st_size;
+}
+
 static void populate_vtable_indexes(void* mcpelibhandle) {
 	vtable_indexes.tile_get_second_part = bl_vtableIndex(mcpelibhandle, "_ZTV5Block",
 		"_ZNK5Block13getSecondPartER11BlockSourceRK8BlockPosRS2_");
-	vtable_indexes.tile_vtable_size = dobby_elfsym(mcpelibhandle, "_ZTV5Block")->st_size;
-	vtable_indexes.blockgraphics_vtable_size = dobby_elfsym(mcpelibhandle, "_ZTV13BlockGraphics")->st_size;
+	vtable_indexes.tile_vtable_size = bl_elfsym_size(mcpelibhandle, "_ZTV5Block");
+	vtable_indexes.blockgraphics_vtable_size = bl_elfsym_size(mcpelibhandle, "_ZTV13BlockGraphics");
 	vtable_indexes.tile_get_color = bl_vtableIndex(mcpelibhandle, "_ZTV5Block",
 		"_ZNK5Block8getColorER11BlockSourceRK8BlockPos");
 	vtable_indexes.tile_get_color_data = bl_vtableIndex(mcpelibhandle, "_ZTV5Block",
@@ -286,10 +295,10 @@ static void populate_vtable_indexes(void* mcpelibhandle) {
 		"_ZNK5Block7onPlaceER11BlockSourceRK8BlockPos");
 	vtable_indexes.mob_set_sneaking = bl_vtableIndex(mcpelibhandle, "_ZTV3Mob",
 		"_ZN3Mob11setSneakingEb") - 2;
-	vtable_indexes.blockitem_vtable_size = dobby_elfsym(mcpelibhandle, "_ZTV9BlockItem")->st_size;
+	vtable_indexes.blockitem_vtable_size = bl_elfsym_size(mcpelibhandle, "_ZTV9BlockItem");
 	vtable_indexes.blockitem_get_level_data_for_aux_value = bl_vtableIndex(mcpelibhandle, "_ZTV9BlockItem",
 		"_ZNK4Item23getLevelDataForAuxValueEi");
-	vtable_indexes.item_vtable_size = dobby_elfsym(mcpelibhandle, "_ZTV4Item")->st_size;
+	vtable_indexes.item_vtable_size = bl_elfsym_size(mcpelibhandle, "_ZTV4Item");
 	vtable_indexes.item_get_enchant_slot = bl_vtableIndex(mcpelibhandle, "_ZTV4Item",
 		"_ZNK4Item14getEnchantSlotEv");
 	vtable_indexes.item_get_enchant_value = bl_vtableIndex(mcpelibhandle, "_ZTV4Item",
@@ -310,7 +319,7 @@ static void populate_vtable_indexes(void* mcpelibhandle) {
 //		"_ZN6Entity4hurtERK18EntityDamageSourceibb");
 	vtable_indexes.mobrenderer_render = bl_vtableIndex(mcpelibhandle, "_ZTV11MobRenderer",
 		"_ZN11MobRenderer6renderER6EntityRK4Vec3ff");
-	vtable_indexes.snowball_item_vtable_size = dobby_elfsym(mcpelibhandle, "_ZTV12SnowballItem")->st_size;
+	vtable_indexes.snowball_item_vtable_size = bl_elfsym_size(mcpelibhandle, "_ZTV12SnowballItem");
 	vtable_indexes.item_use = bl_vtableIndex(mcpelibhandle, "_ZTV4Item",
 		"_ZNK4Item3useER12ItemInstanceR6Player");
 	vtable_indexes.item_dispense = bl_vtableIndex(mcpelibhandle, "_ZTV4Item",
@@ -3791,6 +3800,8 @@ void bl_prepatch_cppside(void* mcpelibhandle_) {
 //	bl_AppPlatform_useMetadataDrivenScreens_real = bl_AppPlatform_vtable[vtable_indexes.appplatform_use_metadata_driven_screens];
 	bl_AppPlatform_vtable[vtable_indexes.appplatform_get_settings_path] = dlsym(mcpelibhandle, "_ZN11AppPlatform15getSettingsPathEv");
 	bl_prepatch_fakeassets(mcpelibhandle);
+	__android_log_print(ANDROID_LOG_INFO, "BlockLauncher",
+		"bl_prepatch_cppside COMPLETE! bl_item_id_count=%d", bl_item_id_count);
 	//mcpelauncher_hook((void*)&Options::getUseLocalServer, (void*)&bl_Options_getUseLocalServer_hook,
 	//	(void**)&bl_Options_getUseLocalServer_real);
 }

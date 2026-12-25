@@ -26,6 +26,7 @@ struct Elf32Module {
     std::vector<std::string> needed;
 
     std::unordered_map<std::string, uint32_t> exports;
+    std::unordered_map<std::string, uint32_t> sym_entry_addrs;
 
     size_t reloc_total = 0;
     size_t reloc_relative = 0;
@@ -77,6 +78,7 @@ private:
     ThunkRegistry& thunks_;
     std::vector<std::unique_ptr<Elf32Module>> modules_;
     std::unordered_map<std::string, uint32_t> global_exports_;
+    std::unordered_map<std::string, std::pair<uint32_t, uint32_t>> global_sym_entries_;  // name -> (load_bias, sym_entry_vaddr)
     std::unordered_map<std::string, bool> global_export_is_strong_;
     uint32_t next_soinfo_slot_ = 0;
 };

@@ -171,9 +171,9 @@ public final class HostLogManager {
             sb.append(lastSelfTestOutput).append("\n");
         }
 
-        String diskNativeLog = readFileTail(getNativeLogFile(context), 250);
+        String diskNativeLog = readFileHeadAndTail(getNativeLogFile(context), 90, 220);
         if (!diskNativeLog.isEmpty()) {
-            sb.append("=== Native Host Log (persisted bl_host.log tail) ===\n")
+            sb.append("=== Native Host Log (bl_host.log) ===\n")
               .append(diskNativeLog).append("\n");
         } else {
             String nativeLog = NativeHostBridge.getLogSnapshotSafe();
@@ -211,6 +211,40 @@ public final class HostLogManager {
             }
         } catch (Throwable e) {
             sb.append("[Failed to read ").append(file.getName()).append(": ").append(e).append("]\n");
+        }
+        return sb.toString();
+    }
+
+    private static String readFileHeadAndTail(File file, int headLines, int tailLines) {
+        if (!file.isFile()) return "";
+        java.util.List<String> head = new java.util.ArrayList<String>(headLines);
+        java.util.ArrayDeque<String> tail = new java.util.ArrayDeque<String>(tailLines + 1);
+        int total = 0;
+        try (BufferedReader br = new BufferedReader(
+                new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                total++;
+                if (head.size() < headLines) {
+                    head.add(line);
+                } else {
+                    if (tail.size() >= tailLines) tail.removeFirst();
+                    tail.addLast(line);
+                }
+            }
+        } catch (Throwable e) {
+            return "[Failed to read " + file.getName() + ": " + e + "]\n";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String s : head) {
+            sb.append(s).append("\n");
+        }
+        int skipped = total - head.size() - tail.size();
+        if (skipped > 0) {
+            sb.append("... [").append(skipped).append(" lines omitted] ...\n");
+        }
+        for (String s : tail) {
+            sb.append(s).append("\n");
         }
         return sb.toString();
     }

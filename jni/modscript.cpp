@@ -637,6 +637,12 @@ void bl_handleFrameCallback() {
 }
 
 void bl_NinecraftApp_update_hook(MinecraftGame* minecraft) {
+	static bool logged_first = false;
+	if (!logged_first) {
+		logged_first = true;
+		__android_log_print(ANDROID_LOG_INFO, "BlockLauncher",
+			"bl_NinecraftApp_update_hook FIRED! frameCallbackRequested=%d", bl_frameCallbackRequested);
+	}
 	bl_NinecraftApp_update_real(minecraft);
 	bl_minecraft = minecraft->getPrimaryClientInstance();
 	if (bl_frameCallbackRequested) {
@@ -1331,21 +1337,11 @@ static void populate_vtable_indexes(void* mcpelibhandle) {
 		"_ZN8GameMode20continueDestroyBlockER6Player8BlockPosaRb");
 	vtable_indexes.player_set_player_game_type = bl_vtableIndex(mcpelibhandle, "_ZTV6Player",
 		"_ZN6Player17setPlayerGameTypeE8GameType");
-	Dl_info info;
-	if (dladdr((void*) &Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeRequestFrameCallback, &info)) {
-		int hash = 0;
-		const char* funcname = info.dli_sname;
-		for (int i = 0; ; i++) {
-			char c = funcname[i];
-			if (!c) break;
-			hash = hash*31 + c;
-		}
-		time_t thetime = time(NULL);
-		tamper2time = thetime;
-		if (hash != 517556452 && thetime >= 1448859600) {
-			vtable_indexes.minecraft_update = hash;
-		}
-	}
+	__android_log_print(ANDROID_LOG_INFO, "BlockLauncher",
+		"populate_vtable_indexes: update=%d useItemOn=%d tick=%d attack=%d quit=%d",
+		vtable_indexes.minecraft_update, vtable_indexes.gamemode_use_item_on,
+		vtable_indexes.gamemode_tick, vtable_indexes.gamemode_attack,
+		vtable_indexes.minecraft_quit);
 }
 
 void bl_setmcpelibhandle(void* _mcpelibhandle) {
@@ -1364,10 +1360,12 @@ void bl_prepatch_cside(void* _mcpelibhandle, JNIEnv *env, jclass clazz,
 
 	populate_vtable_indexes(mcpelibhandle);
 
-	if (!limitedPrepatch) {
+	if (!limitedPrepatch && vtable_indexes.minecraft_quit > 0) {
 		void** minecraftVtable = (void**) dobby_dlsym(mcpelibhandle, "_ZTV14ClientInstance");
-		App_quit_real = (void (*)(void*)) minecraftVtable[vtable_indexes.minecraft_quit];
-		minecraftVtable[vtable_indexes.minecraft_quit] = (void*) &App_quit_hook;
+		if (minecraftVtable) {
+			App_quit_real = (void (*)(void*)) minecraftVtable[vtable_indexes.minecraft_quit];
+			minecraftVtable[vtable_indexes.minecraft_quit] = (void*) &App_quit_hook;
+		}
 	}
 	// needed for extended items' texture hook
 	bl_ItemInstance_getId = (int (*)(ItemInstance*)) dlsym(RTLD_DEFAULT, "_ZNK12ItemInstance5getIdEv");
@@ -1399,6 +1397,12 @@ int bl_vtableIndex(void* si, const char* vtablename, const char* name) {
 	void* needle = dobby_dlsym(si, name);
 	Elf_Sym* vtableSym = dobby_elfsym(si, vtablename);
 	void** vtable = (void**) dobby_dlsym(si, vtablename);
+	if (!needle || !vtableSym || !vtable) {
+		__android_log_print(ANDROID_LOG_ERROR, "BlockLauncher",
+			"bl_vtableIndex null lookup for %s in %s (needle=%p sym=%p vt=%p)",
+			name, vtablename, needle, vtableSym, vtable);
+		return 0;
+	}
 	for (unsigned int i = 0; i < (vtableSym->st_size / sizeof(void*)); i++) {
 		if (vtable[i] == needle) {
 			return i;
@@ -1418,6 +1422,9 @@ JNIEXPORT void JNICALL Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeSe
 	if (!mcpelibhandle) {
 		mcpelibhandle = (soinfo2*) dlopen("libminecraftpe.so", RTLD_LAZY);
 	}
+	__android_log_print(ANDROID_LOG_INFO, "BlockLauncher",
+		"nativeSetupHooks: handle=%p update_idx=%d useItem_idx=%d",
+		mcpelibhandle, vtable_indexes.minecraft_update, vtable_indexes.gamemode_use_item_on);
 
 	//edit the vtables of the GameMode implementations
 
@@ -1528,6 +1535,7 @@ JNIEXPORT void JNICALL Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeSe
 	bl_cape_init(mcpelibhandle);
 
 	bl_hasinit_script = 1;
+	__android_log_print(ANDROID_LOG_INFO, "BlockLauncher", "nativeSetupHooks COMPLETE!");
 
 	const char* myerror = dlerror();
 	if (myerror != NULL) {

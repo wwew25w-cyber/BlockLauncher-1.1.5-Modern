@@ -1781,9 +1781,9 @@ public class MainActivity extends NativeActivity {
 				et.setBackgroundColor(0x00000000);
 				et.setTextColor(0x00000000);
 				et.setCursorVisible(false);
-				et.setAlpha(0.01f);
+				et.setClickable(false);
 				hiddenTextView = et;
-				addContentView(et, new ViewGroup.LayoutParams(2, 2));
+				addContentView(et, new ViewGroup.LayoutParams(64, 32));
 			}
 			hiddenTextView.setVisibility(View.VISIBLE);
 			hiddenTextView.setText(text);
