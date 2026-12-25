@@ -24,6 +24,10 @@
         android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true">
 
+        <uses-library
+            android:name="org.apache.http.legacy"
+            android:required="false" />
+
         <activity
             android:name="net.zhuoweizhang.mcpelauncher.host.Arm64HostActivity"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|uiMode"
@@ -45,7 +49,7 @@
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
             <meta-data
                 android:name="android.app.lib_name"
-                android:value="minecraftpe" />
+                android:value="blhost" />
         </activity>
 
         <activity

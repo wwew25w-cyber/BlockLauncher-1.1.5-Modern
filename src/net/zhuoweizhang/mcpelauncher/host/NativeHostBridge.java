@@ -72,6 +72,20 @@ public final class NativeHostBridge {
         }
     }
 
+    public static String bootMcpeRuntimeSafe(android.app.Activity activity, String mcpeLibDir, String mcpeApkPath) {
+        if (!loaded) {
+            return "ERROR: libblhost.so failed to load: " + loadError;
+        }
+        try {
+            return nativeBootMcpeRuntime(
+                    activity,
+                    mcpeLibDir != null ? mcpeLibDir : "",
+                    mcpeApkPath != null ? mcpeApkPath : "");
+        } catch (Throwable t) {
+            return "ERROR booting MCPE runtime: " + t;
+        }
+    }
+
     public static String getLogSnapshotSafe() {
         if (!loaded) return "";
         try {
@@ -85,5 +99,6 @@ public final class NativeHostBridge {
     private static native String nativeRunSelfTest(String mcpeLibDir);
     private static native String nativeRunStage2Test(String mcpeLibDir, String blArm32Dir);
     private static native String nativeRunStage3Test(String mcpeLibDir);
+    private static native String nativeBootMcpeRuntime(android.app.Activity activity, String mcpeLibDir, String mcpeApkPath);
     private static native String nativeGetLogSnapshot();
 }

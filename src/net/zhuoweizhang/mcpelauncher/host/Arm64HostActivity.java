@@ -39,6 +39,7 @@ public class Arm64HostActivity extends Activity {
     private Button btnRunTest;
     private Button btnRunStage2;
     private Button btnRunStage3;
+    private Button btnLaunchMcpe;
 
     private String lastSelfTestOutput = "";
 
@@ -56,16 +57,23 @@ public class Arm64HostActivity extends Activity {
         btnRunTest = (Button) findViewById(R.id.btn_host_run_test);
         btnRunStage2 = (Button) findViewById(R.id.btn_host_run_stage2);
         btnRunStage3 = (Button) findViewById(R.id.btn_host_run_stage3);
+        btnLaunchMcpe = (Button) findViewById(R.id.btn_host_launch_mcpe);
 
         File logDir = HostLogManager.getLogDir(this);
         NativeHostBridge.initSafe(logDir.getAbsolutePath());
 
         extractBundledArm32Libs();
 
-        HostLogManager.appendJavaLog(this, "Arm64HostActivity (Stage 2) started. libblhost loaded="
+        HostLogManager.appendJavaLog(this, "Arm64HostActivity (Stage 4) started. libblhost loaded="
                 + NativeHostBridge.isLoaded()
                 + (NativeHostBridge.isLoaded() ? "" : " err=" + NativeHostBridge.getLoadError()));
 
+        refreshStatusAndConsole();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
         refreshStatusAndConsole();
     }
 
@@ -120,6 +128,20 @@ public class Arm64HostActivity extends Activity {
                 logScroll.fullScroll(View.FOCUS_DOWN);
             }
         });
+    }
+
+    public void onLaunchMcpeClick(View v) {
+        if (!McpeApkManager.hasImportedApk(this)) {
+            Toast.makeText(this, "Сначала выберите APK Minecraft PE 1.1.5!", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!NativeHostBridge.isLoaded()) {
+            Toast.makeText(this, "libblhost.so не загружен!", Toast.LENGTH_LONG).show();
+            return;
+        }
+        HostLogManager.appendJavaLog(this, "User tapped Stage 4: Launch Minecraft PE 1.1.5 -> LauncherActivity");
+        Intent intent = new Intent(this, net.zhuoweizhang.mcpelauncher.ui.LauncherActivity.class);
+        startActivity(intent);
     }
 
     public void onImportApkClick(View v) {
@@ -213,6 +235,7 @@ public class Arm64HostActivity extends Activity {
         btnRunTest.setEnabled(enabled);
         btnRunStage2.setEnabled(enabled);
         btnRunStage3.setEnabled(enabled);
+        if (btnLaunchMcpe != null) btnLaunchMcpe.setEnabled(enabled);
     }
 
     public void onCopyLogClick(View v) {

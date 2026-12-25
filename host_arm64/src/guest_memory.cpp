@@ -25,6 +25,17 @@ GuestMemory::GuestMemory()
     : page_table_(std::make_unique<std::array<uint8_t*, kNumPages>>()) {
     page_table_->fill(nullptr);
 
+    // Reserve a single contiguous 1.25 GiB virtual arena so every multi-page guest buffer
+    // (GLESv2 textures, VBOs, client vertex arrays, AAsset_getBuffer) is contiguous in host RAM!
+    void* arena = mmap(nullptr, kArenaReserveSize, PROT_NONE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (arena != MAP_FAILED) {
+        arena_base_ = static_cast<uint8_t*>(arena);
+        LogInfo("Reserved contiguous 1.25 GiB guest arena at %p", arena);
+    } else {
+        LogWarn("Contiguous arena reserve failed (%s), falling back to chunked mmap", strerror(errno));
+    }
+
     // Map runtime control region (return sentinel + Bionic TLS + errno)
     MapRegion(kRuntimeRegionBase, kRuntimeRegionSize);
     Write32(kReturnSentinelAddr, 0xEF000000u | (kSvcReturnToHost & 0x00FFFFFFu));
@@ -36,8 +47,9 @@ GuestMemory::GuestMemory()
     MapRegion(kBionicDataBase, kBionicDataSize);
     InitBionicDataTables();
 
-    // Map JNI 32-bit vtable region
+    // Map JNI 32-bit vtable region & ANativeActivity32 region
     MapRegion(kJniRegionBase, kJniRegionSize);
+    MapRegion(kActivityRegionBase, kActivityRegionSize);
 
     // Map initial 128 KiB of Thunk trampoline region
     MapRegion(kThunkRegionBase, 0x20000u);
@@ -54,6 +66,10 @@ GuestMemory::~GuestMemory() {
         }
     }
     chunks_.clear();
+    if (arena_base_) {
+        munmap(arena_base_, kArenaReserveSize);
+        arena_base_ = nullptr;
+    }
 }
 
 void GuestMemory::InitTlsBlock(uint32_t tls_addr, uint32_t thread_id_val) {
@@ -115,13 +131,20 @@ void GuestMemory::InitBionicDataTables() {
 GuestMemory::ThreadRegion GuestMemory::AllocThreadRegion() {
     std::lock_guard<std::mutex> lock(mem_mutex_);
     ThreadRegion tr{};
-    if (next_thread_slot_ >= kMaxWorkerThreads) {
-        LogError("Worker thread stack pool exhausted (max=%zu)", kMaxWorkerThreads);
-        return tr;
+    size_t idx = 0;
+    if (!free_thread_slots_.empty()) {
+        idx = free_thread_slots_.back();
+        free_thread_slots_.pop_back();
+    } else {
+        if (next_thread_slot_ >= kMaxWorkerThreads) {
+            LogError("Worker thread stack pool exhausted (max=%zu)", kMaxWorkerThreads);
+            return tr;
+        }
+        idx = next_thread_slot_++;
     }
-    size_t idx = next_thread_slot_++;
     uint32_t base = kThreadPoolBase + static_cast<uint32_t>(idx) * kThreadSlotSize;
     if (!MapRegionLocked(base, kThreadSlotSize)) {
+        free_thread_slots_.push_back(idx);
         return tr;
     }
     tr.slot_index = idx;
@@ -132,6 +155,12 @@ GuestMemory::ThreadRegion GuestMemory::AllocThreadRegion() {
     InitTlsBlock(tr.tls_addr, tr.tls_addr + 0x400u);
     Write32(tr.errno_addr, 0);
     return tr;
+}
+
+void GuestMemory::FreeThreadRegion(size_t slot_index) {
+    if (slot_index >= kMaxWorkerThreads) return;
+    std::lock_guard<std::mutex> lock(mem_mutex_);
+    free_thread_slots_.push_back(slot_index);
 }
 
 bool GuestMemory::MapRegionLocked(uint32_t vaddr, size_t size) {
@@ -157,20 +186,31 @@ bool GuestMemory::MapRegionLocked(uint32_t vaddr, size_t size) {
         }
         uint32_t run_pages = p - run_start;
         size_t run_bytes = static_cast<size_t>(run_pages) * kPageSize;
+        uint64_t run_guest_start = static_cast<uint64_t>(run_start) << kPageBits;
 
-        void* host = mmap(nullptr, run_bytes, PROT_READ | PROT_WRITE,
-                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (host == MAP_FAILED) {
-            LogError("mmap failed for guest 0x%08x (%zu bytes): %s",
-                     run_start << kPageBits, run_bytes, strerror(errno));
-            return false;
+        uint8_t* base = nullptr;
+        if (arena_base_ != nullptr && run_guest_start + run_bytes <= kArenaReserveSize) {
+            base = arena_base_ + run_guest_start;
+            if (mprotect(base, run_bytes, PROT_READ | PROT_WRITE) != 0) {
+                LogError("mprotect failed for guest 0x%08x (%zu bytes): %s",
+                         static_cast<uint32_t>(run_guest_start), run_bytes, strerror(errno));
+                return false;
+            }
+        } else {
+            void* host = mmap(nullptr, run_bytes, PROT_READ | PROT_WRITE,
+                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (host == MAP_FAILED) {
+                LogError("mmap failed for guest 0x%08x (%zu bytes): %s",
+                         static_cast<uint32_t>(run_guest_start), run_bytes, strerror(errno));
+                return false;
+            }
+            base = static_cast<uint8_t*>(host);
+            chunks_.push_back(MmapChunk{host, run_bytes, static_cast<uint32_t>(run_guest_start)});
         }
 
-        auto* base = static_cast<uint8_t*>(host);
         for (uint32_t i = 0; i < run_pages; ++i) {
             (*page_table_)[run_start + i] = base + static_cast<size_t>(i) * kPageSize;
         }
-        chunks_.push_back(MmapChunk{host, run_bytes, run_start << kPageBits});
         total_mapped_bytes_ += run_bytes;
     }
     return true;
@@ -229,12 +269,27 @@ uint32_t GuestMemory::GuestMmap(uint32_t addr_hint, size_t length) {
 
 void GuestMemory::GuestMunmap(uint32_t /*addr*/, size_t /*length*/) {}
 
+size_t GuestMemory::SizeToBin(size_t sz) {
+    if (sz <= 8) return 0;
+    size_t bin = 0;
+    size_t v = sz - 1;
+    while (v >>= 1) {
+        bin++;
+    }
+    // sz=9..16 -> bin=3 -> map cleanly into 0..31
+    if (bin >= kNumHeapBins) return kNumHeapBins - 1;
+    return bin;
+}
+
 bool GuestMemory::EnsureHeapMapped(uint32_t end_addr) {
     if (end_addr <= heap_mapped_end_) return true;
-    uint32_t new_end = AlignUp32(end_addr, 0x10000u);
+    uint32_t new_end = AlignUp32(end_addr, 0x100000u);  // 1 MiB growth granularity
     if (new_end > kHeapBase + kHeapMaxSize) {
-        LogError("Guest heap OOM! requested end=0x%08x", end_addr);
-        return false;
+        new_end = kHeapBase + kHeapMaxSize;
+        if (end_addr > new_end) {
+            LogError("Guest heap OOM! requested end=0x%08x", end_addr);
+            return false;
+        }
     }
     if (!MapRegionLocked(heap_mapped_end_, new_end - heap_mapped_end_)) {
         return false;
@@ -249,20 +304,39 @@ uint32_t GuestMemory::GuestMalloc(size_t size, size_t alignment) {
     if (alignment < 8) alignment = 8;
     size_t alloc_sz = AlignUpSize(size, 8);
 
-    for (size_t i = 0; i < free_blocks_.size(); ++i) {
-        if (free_blocks_[i].size >= alloc_sz && (free_blocks_[i].addr % alignment) == 0) {
-            uint32_t addr = free_blocks_[i].addr;
-            size_t bsize = free_blocks_[i].size;
-            free_blocks_.erase(free_blocks_.begin() + static_cast<ptrdiff_t>(i));
-            alloc_sizes_[addr] = bsize;
-            return addr;
+    // O(1) segregated bin lookup (check exact bin and next 2 larger bins)
+    size_t start_bin = SizeToBin(alloc_sz);
+    for (size_t b = start_bin; b < kNumHeapBins; ++b) {
+        auto& vec = free_bins_[b];
+        if (vec.empty()) continue;
+        // Scan up to last 8 entries in bin for O(1) amortized reuse
+        size_t limit = vec.size() > 8 ? vec.size() - 8 : 0;
+        for (size_t idx = vec.size(); idx > limit; --idx) {
+            size_t i = idx - 1;
+            if (vec[i].size >= alloc_sz && (vec[i].addr % alignment) == 0) {
+                uint32_t addr = vec[i].addr;
+                size_t bsize = vec[i].size;
+                vec[i] = vec.back();
+                vec.pop_back();
+                // Split excess tail if big enough to reuse
+                if (bsize >= alloc_sz + 64 && bsize >= alloc_sz * 2) {
+                    uint32_t rem_addr = addr + static_cast<uint32_t>(alloc_sz);
+                    size_t rem_sz = bsize - alloc_sz;
+                    free_bins_[SizeToBin(rem_sz)].push_back(FreeBlock{rem_addr, rem_sz});
+                    bsize = alloc_sz;
+                }
+                alloc_sizes_[addr] = bsize;
+                return addr;
+            }
         }
+        // Only try one larger non-empty bin to avoid fragmenting giant blocks
+        if (b > start_bin + 2) break;
     }
 
     uint32_t addr = AlignUp32(heap_cursor_, static_cast<uint32_t>(alignment));
     uint64_t end = static_cast<uint64_t>(addr) + alloc_sz;
     if (end > kHeapBase + kHeapMaxSize) {
-        LogError("GuestMalloc OOM: size=%zu", size);
+        LogError("GuestMalloc OOM: size=%zu (cursor=0x%08x)", size, heap_cursor_);
         return 0;
     }
     if (!EnsureHeapMapped(static_cast<uint32_t>(end))) {
@@ -278,14 +352,18 @@ uint32_t GuestMemory::GuestCalloc(size_t nmemb, size_t size) {
     if (total > kHeapMaxSize) return 0;
     uint32_t ptr = GuestMalloc(static_cast<size_t>(total), 8);
     if (ptr != 0 && total > 0) {
-        std::vector<uint8_t> zeros(std::min<size_t>(total, 4096), 0);
-        uint32_t cur = ptr;
-        size_t rem = static_cast<size_t>(total);
-        while (rem > 0) {
-            size_t chunk = std::min(rem, zeros.size());
-            WriteBytes(cur, zeros.data(), chunk);
-            cur += static_cast<uint32_t>(chunk);
-            rem -= chunk;
+        if (arena_base_ && static_cast<uint64_t>(ptr) + total <= kArenaReserveSize) {
+            std::memset(arena_base_ + ptr, 0, static_cast<size_t>(total));
+        } else {
+            std::vector<uint8_t> zeros(std::min<size_t>(total, 4096), 0);
+            uint32_t cur = ptr;
+            size_t rem = static_cast<size_t>(total);
+            while (rem > 0) {
+                size_t chunk = std::min(rem, zeros.size());
+                WriteBytes(cur, zeros.data(), chunk);
+                cur += static_cast<uint32_t>(chunk);
+                rem -= chunk;
+            }
         }
     }
     return ptr;
@@ -304,9 +382,14 @@ uint32_t GuestMemory::GuestRealloc(uint32_t ptr, size_t new_size) {
     uint32_t new_ptr = GuestMalloc(new_size);
     if (new_ptr == 0) return 0;
     if (old_size > 0) {
-        std::vector<uint8_t> tmp(old_size);
-        ReadBytes(ptr, tmp.data(), old_size);
-        WriteBytes(new_ptr, tmp.data(), old_size);
+        if (arena_base_ && static_cast<uint64_t>(ptr) + old_size <= kArenaReserveSize &&
+            static_cast<uint64_t>(new_ptr) + old_size <= kArenaReserveSize) {
+            std::memcpy(arena_base_ + new_ptr, arena_base_ + ptr, old_size);
+        } else {
+            std::vector<uint8_t> tmp(old_size);
+            ReadBytes(ptr, tmp.data(), old_size);
+            WriteBytes(new_ptr, tmp.data(), old_size);
+        }
     }
     GuestFree(ptr);
     return new_ptr;
@@ -317,8 +400,14 @@ void GuestMemory::GuestFree(uint32_t ptr) {
     std::lock_guard<std::mutex> lock(mem_mutex_);
     auto it = alloc_sizes_.find(ptr);
     if (it != alloc_sizes_.end()) {
-        free_blocks_.push_back(FreeBlock{ptr, it->second});
+        size_t sz = it->second;
         alloc_sizes_.erase(it);
+        // Fast path: roll back bump cursor if freeing the top-most block
+        if (ptr + sz == heap_cursor_) {
+            heap_cursor_ = ptr;
+            return;
+        }
+        free_bins_[SizeToBin(sz)].push_back(FreeBlock{ptr, sz});
     }
 }
 

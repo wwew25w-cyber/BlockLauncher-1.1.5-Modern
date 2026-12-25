@@ -249,7 +249,7 @@ void PthreadManager::RegisterThunks() {
         LogInfo("pthread_create: tid=0x%08x fn=0x%08x arg=0x%08x (slot=%zu)",
                 tid, start_routine, arg, region.slot_index);
 
-        size_t proc_base = 4 + region.slot_index * 2;
+        size_t proc_base = 4 + region.slot_index * 4;
         wt->thread = std::thread([this, wt, region, proc_base, start_routine, arg]() {
             GuestCpu worker_cpu(
                 memory_,
@@ -259,6 +259,7 @@ void PthreadManager::RegisterThunks() {
                 region.stack_top,
                 region.tls_addr,
                 region.errno_addr);
+            worker_cpu.SetMaxSvcCalls(worker_max_svc_calls_.load());
 
             auto res = worker_cpu.CallGuestFunction(start_routine, arg);
             if (!res.ok) {
@@ -270,6 +271,7 @@ void PthreadManager::RegisterThunks() {
                 wt->finished = true;
             }
             wt->done_cv.notify_all();
+            memory_.FreeThreadRegion(region.slot_index);
         });
 
         cpu.Regs()[0] = 0;

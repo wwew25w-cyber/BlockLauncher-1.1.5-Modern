@@ -18,7 +18,9 @@ public:
     static constexpr size_t kPageMask = kPageSize - 1;
     static constexpr size_t kNumPages = 1u << (32 - kPageBits);  // 1,048,576
 
-    // 32-bit guest virtual address layout
+    // 32-bit guest virtual address layout (0x00000000..0x50000000 contiguous arena = 1.25 GiB)
+    static constexpr size_t kArenaReserveSize = 0x50000000u;
+
     static constexpr uint32_t kThunkRegionBase = 0x00100000u;
     static constexpr uint32_t kThunkRegionSize = 0x00100000u;  // 1 MiB (131,072 slots * 8 bytes)
 
@@ -29,26 +31,26 @@ public:
     static constexpr uint32_t kMainErrnoAddr = 0x00201800u;
     static constexpr uint32_t kStackCanary = 0xDEADBEEFu;
 
-    // Bionic global data symbols & JNI vtables (0x00210000..0x00240000)
+    // Bionic global data symbols, JNI vtables & ANativeActivity32 (0x00210000..0x00260000)
     static constexpr uint32_t kBionicDataBase = 0x00210000u;
     static constexpr uint32_t kBionicDataSize = 0x00010000u;  // 64 KiB
     static constexpr uint32_t kStackChkGuardAddr = 0x00210000u;
     static constexpr uint32_t kSfArrayAddr = 0x00210100u;       // __sF[3], 84 bytes each
     static constexpr uint32_t kSfEntrySize = 84u;
-    static constexpr uint32_t kCtypeTableAddr = 0x00210400u;    // _ctype_[257]
-    static constexpr uint32_t kTolowerTableAddr = 0x00210800u;  // _tolower_tab_[257] (int16_t)
-    static constexpr uint32_t kToupperTableAddr = 0x00210C00u;  // _toupper_tab_[257] (int16_t)
+    static constexpr uint32_t kCtypeTableAddr = 0x00210400u;    // _ctype_ ptr + table
+    static constexpr uint32_t kTolowerTableAddr = 0x00210800u;  // _tolower_tab_ ptr + table
+    static constexpr uint32_t kToupperTableAddr = 0x00210C00u;  // _toupper_tab_ ptr + table
 
     static constexpr uint32_t kJniRegionBase = 0x00220000u;
     static constexpr uint32_t kJniRegionSize = 0x00020000u;  // 128 KiB for JavaVM32 + JNIEnv32
 
-    static constexpr uint32_t kHeapBase = 0x01000000u;
-    static constexpr uint32_t kHeapMaxSize = 0x08000000u;  // 128 MiB
+    static constexpr uint32_t kActivityRegionBase = 0x00240000u;
+    static constexpr uint32_t kActivityRegionSize = 0x00020000u;  // 128 KiB for ANativeActivity32 + paths
 
-    static constexpr uint32_t kMmapRegionBase = 0x09000000u;
-    static constexpr uint32_t kMmapRegionLimit = 0x0C000000u;  // 48 MiB for guest mmap()
+    static constexpr uint32_t kMmapRegionBase = 0x01000000u;
+    static constexpr uint32_t kMmapRegionLimit = 0x0C000000u;  // 176 MiB for guest mmap()
 
-    // Worker thread pool: 0x0C000000..0x0FE00000 (62 slots x 1 MiB each)
+    // Worker thread pool: 0x0C000000..0x0FE00000 (60 slots x 1 MiB each, recycled on exit)
     static constexpr uint32_t kThreadPoolBase = 0x0C000000u;
     static constexpr uint32_t kThreadSlotSize = 0x00100000u;  // 1 MiB per thread
     static constexpr size_t kMaxWorkerThreads = 60;
@@ -58,7 +60,10 @@ public:
     static constexpr uint32_t kMainStackTop = kMainStackBase + kMainStackSize - 16u;
 
     static constexpr uint32_t kElfArenaBase = 0x10000000u;
-    static constexpr uint32_t kElfArenaLimit = 0x60000000u;
+    static constexpr uint32_t kElfArenaLimit = 0x18000000u;  // 128 MiB for ELF32 modules
+
+    static constexpr uint32_t kHeapBase = 0x20000000u;
+    static constexpr uint32_t kHeapMaxSize = 0x20000000u;  // 512 MiB O(1) binned guest heap
 
     static constexpr uint32_t kSvcReturnToHost = 0x00FFFFFEu;
 
@@ -79,9 +84,11 @@ public:
     // Allocates and maps [vaddr, vaddr + size) (page-aligned internally).
     bool MapRegion(uint32_t vaddr, size_t size);
     bool IsMapped(uint32_t vaddr) const;
+    bool IsContiguousArena() const { return arena_base_ != nullptr; }
 
-    // Allocates a 1 MiB stack + Bionic TLS block for a new guest pthread.
+    // Allocates / recycles a 1 MiB stack + Bionic TLS block for a guest pthread.
     ThreadRegion AllocThreadRegion();
+    void FreeThreadRegion(size_t slot_index);
 
     // Allocates a page-aligned guest address in the ELF module arena (64 KiB aligned).
     uint32_t AllocElfRange(size_t size);
@@ -139,24 +146,29 @@ private:
         size_t size = 0;
     };
 
+    static constexpr size_t kNumHeapBins = 32;
+    static size_t SizeToBin(size_t sz);
+
     void InitBionicDataTables();
     void InitTlsBlock(uint32_t tls_addr, uint32_t thread_id_val);
 
+    uint8_t* arena_base_ = nullptr;
     std::unique_ptr<std::array<uint8_t*, kNumPages>> page_table_;
     std::vector<MmapChunk> chunks_;
     mutable std::mutex mem_mutex_;
     size_t total_mapped_bytes_ = 0;
 
-    // Heap state
+    // O(1) binned heap state
     uint32_t heap_cursor_ = kHeapBase;
     uint32_t heap_mapped_end_ = kHeapBase;
     std::unordered_map<uint32_t, size_t> alloc_sizes_;
-    std::vector<FreeBlock> free_blocks_;
+    std::array<std::vector<FreeBlock>, kNumHeapBins> free_bins_;
 
     // Arena & thread pool cursors
     uint32_t elf_cursor_ = kElfArenaBase;
     uint32_t mmap_cursor_ = kMmapRegionBase;
     size_t next_thread_slot_ = 0;
+    std::vector<size_t> free_thread_slots_;
 
     bool EnsureHeapMapped(uint32_t end_addr);
     bool MapRegionLocked(uint32_t vaddr, size_t size);

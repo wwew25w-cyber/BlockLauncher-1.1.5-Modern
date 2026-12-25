@@ -106,6 +106,13 @@ public final class HostLogManager {
     public static String buildDeviceHeader(Context context) {
         StringBuilder sb = new StringBuilder();
         sb.append("=== Device & App Info ===\n");
+        try {
+            android.content.pm.PackageInfo pi = context.getPackageManager()
+                    .getPackageInfo(context.getPackageName(), 0);
+            sb.append("App Version: ").append(pi.versionName)
+              .append(" (code=").append(pi.versionCode).append(")\n");
+        } catch (Throwable ignored) {
+        }
         sb.append("Model: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append("\n");
         sb.append("Device/Board: ").append(Build.DEVICE).append(" / ").append(Build.BOARD).append("\n");
         sb.append("Android: ").append(Build.VERSION.RELEASE)

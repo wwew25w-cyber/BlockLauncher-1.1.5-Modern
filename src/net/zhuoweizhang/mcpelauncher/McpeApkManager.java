@@ -180,44 +180,92 @@ public final class McpeApkManager {
         return pkgInfo;
     }
 
+    private static java.util.zip.ZipFile cachedApkZip = null;
+    private static String cachedApkZipPath = null;
+
+    private static synchronized java.util.zip.ZipFile getImportedApkZip(Context context) throws IOException {
+        File apk = getImportedApkFile(context);
+        if (!apk.isFile()) return null;
+        String path = apk.getAbsolutePath();
+        if (cachedApkZip != null && path.equals(cachedApkZipPath)) {
+            return cachedApkZip;
+        }
+        if (cachedApkZip != null) {
+            try { cachedApkZip.close(); } catch (Exception ignored) {}
+            cachedApkZip = null;
+        }
+        cachedApkZip = new java.util.zip.ZipFile(apk);
+        cachedApkZipPath = path;
+        return cachedApkZip;
+    }
+
+    /**
+     * Opens an asset from the imported MCPE 1.1.5 APK using public ZipFile API
+     * (works on Android 17 without hidden AssetManager.addAssetPath reflection).
+     */
+    public static InputStream openImportedAsset(Context context, String name, long[] lengthOut) {
+        if (name == null) return null;
+        try {
+            java.util.zip.ZipFile zf = getImportedApkZip(context);
+            if (zf == null) return null;
+            String norm = name.replace('\\', '/');
+            while (norm.startsWith("/")) norm = norm.substring(1);
+            if (norm.startsWith("./")) norm = norm.substring(2);
+            if (!norm.startsWith("assets/")) norm = "assets/" + norm;
+            ZipEntry entry = zf.getEntry(norm);
+            if (entry == null) return null;
+            if (lengthOut != null && lengthOut.length > 0) {
+                lengthOut[0] = entry.getSize();
+            }
+            return zf.getInputStream(entry);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /**
      * Creates a Context whose AssetManager and Resources read directly from the imported APK file.
+     * Falls back safely to base Context if Android 17 blocks hidden AssetManager.addAssetPath().
      */
     public static Context createImportedApkContext(Context base, File apkFile) throws Exception {
-        AssetManager assetManager = AssetManager.class.getDeclaredConstructor().newInstance();
-        Method addAssetPath = AssetManager.class.getMethod("addAssetPath", String.class);
-        int cookie = (Integer) addAssetPath.invoke(assetManager, apkFile.getAbsolutePath());
-        if (cookie == 0) {
-            throw new IllegalStateException("AssetManager.addAssetPath failed for " + apkFile.getAbsolutePath());
+        try {
+            AssetManager assetManager = AssetManager.class.getDeclaredConstructor().newInstance();
+            Method addAssetPath = AssetManager.class.getMethod("addAssetPath", String.class);
+            int cookie = (Integer) addAssetPath.invoke(assetManager, apkFile.getAbsolutePath());
+            if (cookie != 0) {
+                final Resources baseRes = base.getResources();
+                final Resources apkResources = new Resources(
+                        assetManager,
+                        baseRes.getDisplayMetrics(),
+                        baseRes.getConfiguration()
+                );
+                final String apkPath = apkFile.getAbsolutePath();
+                return new ContextWrapper(base) {
+                    @Override
+                    public AssetManager getAssets() {
+                        return assetManager;
+                    }
+
+                    @Override
+                    public Resources getResources() {
+                        return apkResources;
+                    }
+
+                    @Override
+                    public String getPackageCodePath() {
+                        return apkPath;
+                    }
+
+                    @Override
+                    public String getPackageResourcePath() {
+                        return apkPath;
+                    }
+                };
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "AssetManager.addAssetPath unavailable on this Android version; using ZipFile asset bridge: " + t);
         }
-        final Resources baseRes = base.getResources();
-        final Resources apkResources = new Resources(
-                assetManager,
-                baseRes.getDisplayMetrics(),
-                baseRes.getConfiguration()
-        );
-        final String apkPath = apkFile.getAbsolutePath();
-        return new ContextWrapper(base) {
-            @Override
-            public AssetManager getAssets() {
-                return assetManager;
-            }
-
-            @Override
-            public Resources getResources() {
-                return apkResources;
-            }
-
-            @Override
-            public String getPackageCodePath() {
-                return apkPath;
-            }
-
-            @Override
-            public String getPackageResourcePath() {
-                return apkPath;
-            }
-        };
+        return base;
     }
 
     private static void deleteRecursive(File f) {

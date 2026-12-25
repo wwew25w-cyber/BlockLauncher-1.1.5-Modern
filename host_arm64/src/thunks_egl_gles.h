@@ -1,0 +1,64 @@
+#pragma once
+
+#include "guest_memory.h"
+#include "thunk_registry.h"
+#include "thunks_android.h"
+
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+
+namespace blhost {
+
+/**
+ * Bridges all 15 EGL functions imported by MCPE 1.1.5 plus ~180 OpenGL ES 2.0/3.0/OES/EXT
+ * functions returned dynamically via eglGetProcAddress() or dlsym("libGLESv2.so").
+ */
+class EglGlesBridge {
+public:
+    EglGlesBridge(GuestMemory& memory, ThunkRegistry& thunks, AndroidBridge& android_bridge);
+    ~EglGlesBridge() = default;
+
+    EglGlesBridge(const EglGlesBridge&) = delete;
+    EglGlesBridge& operator=(const EglGlesBridge&) = delete;
+
+    void RegisterThunks();
+
+    // Looks up an EGL or GLESv2/3 symbol and returns its 32-bit guest trampoline address (0 if unknown).
+    uint32_t FindProcAddress(const std::string& name);
+
+    uint64_t SwapCount() const { return swap_count_; }
+
+private:
+    struct MappedBufferInfo {
+        uint32_t guest_ptr = 0;
+        void* host_ptr = nullptr;
+        size_t length = 0;
+        bool writable = true;
+    };
+
+    uint32_t WrapEglPtr(void* p);
+    void* UnwrapEglPtr(uint32_t h) const;
+    uint32_t InternGuestString(const char* s);
+    void RegisterGlesThunks();
+    void RegisterGlThunk(const char* name, ThunkRegistry::ThunkFn fn);
+
+    GuestMemory& memory_;
+    ThunkRegistry& thunks_;
+    AndroidBridge& android_;
+
+    mutable std::mutex mutex_;
+    uint32_t next_egl_handle_ = 0x60000001u;
+    std::unordered_map<uint32_t, void*> handle_to_ptr_;
+    std::unordered_map<void*, uint32_t> ptr_to_handle_;
+    std::unordered_map<std::string, uint32_t> string_cache_;
+    std::unordered_map<std::string, uint32_t> gl_trampolines_;
+    std::unordered_map<uint32_t, MappedBufferInfo> mapped_buffers_;
+    uint64_t swap_count_ = 0;
+};
+
+}  // namespace blhost

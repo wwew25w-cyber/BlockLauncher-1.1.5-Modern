@@ -10,7 +10,7 @@
         android:id="@+id/host_title"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="BlockLauncher 1.1.5 — ARM64 Host (Этап 3)"
+        android:text="BlockLauncher 1.1.5 — ARM64 Host (Этап 4)"
         android:textColor="#FFFFFF"
         android:textSize="19sp"
         android:textStyle="bold"
@@ -24,6 +24,18 @@
         android:textColor="#8CE99A"
         android:textSize="13sp"
         android:paddingBottom="10dp" />
+
+    <Button
+        android:id="@+id/btn_host_launch_mcpe"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="8dp"
+        android:backgroundTint="#2EA043"
+        android:textColor="#FFFFFF"
+        android:text="Этап 4: Запустить Minecraft PE 1.1.5"
+        android:textSize="15sp"
+        android:textStyle="bold"
+        android:onClick="onLaunchMcpeClick" />
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -69,7 +81,6 @@
         android:layout_marginBottom="6dp"
         android:text="Этап 3: Init (2046) + JNI_OnLoad MCPE"
         android:textSize="13sp"
-        android:textStyle="bold"
         android:onClick="onRunStage3Click" />
 
     <LinearLayout

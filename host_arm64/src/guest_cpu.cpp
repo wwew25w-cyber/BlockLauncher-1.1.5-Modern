@@ -220,7 +220,7 @@ public:
             return;
         }
         cpu_.total_svc_calls_++;
-        if (cpu_.total_svc_calls_ > cpu_.max_svc_calls_) {
+        if (cpu_.max_svc_calls_ > 0 && cpu_.total_svc_calls_ > cpu_.max_svc_calls_) {
             char buf[160];
             snprintf(buf, sizeof(buf), "Watchdog: exceeded %llu SVC calls (last swi=%u, LR=0x%08x)",
                      static_cast<unsigned long long>(cpu_.max_svc_calls_),
@@ -289,6 +289,14 @@ private:
     JitSlot& slot_;
 };
 
+namespace {
+thread_local GuestCpu* tl_current_cpu = nullptr;
+}  // namespace
+
+GuestCpu* GuestCpu::CurrentThreadCpu() {
+    return tl_current_cpu;
+}
+
 GuestCpu::GuestCpu(GuestMemory& memory,
                    SvcHandler svc_handler,
                    std::shared_ptr<Dynarmic::ExclusiveMonitor> shared_monitor,
@@ -308,6 +316,14 @@ GuestCpu::GuestCpu(GuestMemory& memory,
 
 GuestCpu::~GuestCpu() = default;
 
+void GuestCpu::InvalidateCacheRange(uint32_t vaddr, size_t size) {
+    for (auto& s : slots_) {
+        if (s.jit) {
+            s.jit->InvalidateCacheRange(vaddr, size);
+        }
+    }
+}
+
 GuestCpu::JitSlot* GuestCpu::AcquireSlot() {
     for (size_t i = 0; i < kMaxNestingDepth; ++i) {
         if (!slots_[i].in_use) {
@@ -325,9 +341,14 @@ GuestCpu::JitSlot* GuestCpu::AcquireSlot() {
                 cfg.enable_cycle_counting = false;
                 cfg.always_little_endian = true;
                 cfg.define_unpredictable_behaviour = true;
-                cfg.code_cache_size = (processor_id_base_ == 0 && i == 0)
-                                          ? (48 * 1024 * 1024)
-                                          : (8 * 1024 * 1024);
+                if (i == 0 && processor_id_base_ == 0) {
+                    cfg.code_cache_size = 48 * 1024 * 1024;
+                } else if (i == 0 && processor_id_base_ < 32) {
+                    // Main MCPE render/game thread runs in an early worker pthread
+                    cfg.code_cache_size = 32 * 1024 * 1024;
+                } else {
+                    cfg.code_cache_size = 8 * 1024 * 1024;
+                }
                 slots_[i].jit = std::make_unique<Dynarmic::A32::Jit>(cfg);
             }
             slots_[i].in_use = true;
@@ -342,6 +363,11 @@ GuestCallResult GuestCpu::CallGuestFunction(uint32_t fn_addr,
                                             uint32_t r1,
                                             uint32_t r2,
                                             uint32_t r3) {
+    return CallGuestFunctionArgs(fn_addr, {r0, r1, r2, r3});
+}
+
+GuestCallResult GuestCpu::CallGuestFunctionArgs(uint32_t fn_addr,
+                                                const std::vector<uint32_t>& args) {
     GuestCallResult res{};
     if (fn_addr == 0) {
         res.error = "Attempted to call NULL guest function";
@@ -358,8 +384,19 @@ GuestCallResult GuestCpu::CallGuestFunction(uint32_t fn_addr,
     uint32_t prev_sp = current_sp_;
     std::string prev_err = last_error_;
     bool prev_returned = returned_cleanly_;
+    GuestCpu* prev_tl = tl_current_cpu;
+    tl_current_cpu = this;
 
     uint32_t call_sp = prev_slot ? ((prev_slot->jit->Regs()[13] - 128u) & ~7u) : current_sp_;
+    if (args.size() > 4) {
+        size_t stack_words = args.size() - 4;
+        uint32_t stack_bytes = static_cast<uint32_t>((stack_words * 4u + 7u) & ~7u);
+        call_sp -= stack_bytes;
+        for (size_t i = 0; i < stack_words; ++i) {
+            memory_.Write32(call_sp + static_cast<uint32_t>(i * 4u), args[4 + i]);
+        }
+    }
+
     active_slot_ = slot;
     current_sp_ = call_sp;
     last_error_.clear();
@@ -373,10 +410,9 @@ GuestCallResult GuestCpu::CallGuestFunction(uint32_t fn_addr,
     jit.SetFpscr(0);
     auto& regs = jit.Regs();
     regs.fill(0);
-    regs[0] = r0;
-    regs[1] = r1;
-    regs[2] = r2;
-    regs[3] = r3;
+    for (size_t i = 0; i < 4 && i < args.size(); ++i) {
+        regs[i] = args[i];
+    }
     regs[13] = call_sp;
     regs[14] = GuestMemory::kReturnSentinelAddr;
     regs[15] = fn_addr & ~1u;
@@ -405,6 +441,7 @@ GuestCallResult GuestCpu::CallGuestFunction(uint32_t fn_addr,
     slot->in_use = false;
     active_slot_ = prev_slot;
     current_sp_ = prev_sp;
+    tl_current_cpu = prev_tl;
     if (prev_slot && res.ok) {
         last_error_ = prev_err;
         returned_cleanly_ = prev_returned;

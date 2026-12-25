@@ -206,21 +206,34 @@ public class MainActivity extends NativeActivity {
 	private int mcpeArch = ScriptManager.ARCH_ARM;
 	public AddonOverrideTexturePack addonOverrideTexturePackInstance = null;
 	private boolean textureVerbose = false;
+	private boolean arm64HostMode = false;
 
 	/** Called when the activity is first created. */
 
 	@Override
 	public void onCreate(Bundle savedInstanceState) {
 		currentMainActivity = new WeakReference<MainActivity>(this);
+		arm64HostMode = android.os.Process.is64Bit()
+				&& net.zhuoweizhang.mcpelauncher.host.NativeHostBridge.isLoaded();
+
+		if (arm64HostMode) {
+			net.zhuoweizhang.mcpelauncher.host.HostLogManager.installUncaughtExceptionHandler(this);
+			net.zhuoweizhang.mcpelauncher.host.NativeHostBridge.initSafe(
+					net.zhuoweizhang.mcpelauncher.host.HostLogManager.getLogDir(this).getAbsolutePath());
+			net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
+					"LauncherActivity (Stage 4 ARM64 Host) onCreate starting...");
+		}
 
 		int safeModeCounter = Utils.getPrefs(2).getInt("safe_mode_counter", 0);
 		System.out.println("Current fails: " + safeModeCounter);
-		if (safeModeCounter == MAX_FAILS) {
-			Utils.getPrefs(0).edit().putBoolean("zz_safe_mode", true).apply();
-			safeModeCounter = 0;
+		if (!arm64HostMode) {
+			if (safeModeCounter == MAX_FAILS) {
+				Utils.getPrefs(0).edit().putBoolean("zz_safe_mode", true).apply();
+				safeModeCounter = 0;
+			}
+			safeModeCounter++;
+			Utils.getPrefs(2).edit().putInt("safe_mode_counter", safeModeCounter).commit();
 		}
-		safeModeCounter++;
-		Utils.getPrefs(2).edit().putInt("safe_mode_counter", safeModeCounter).commit();
 		textureVerbose = new File("/sdcard/bl_textureVerbose.txt").exists();
 
 		Utils.setContext(this.getApplicationContext());
@@ -239,13 +252,17 @@ public class MainActivity extends NativeActivity {
 			MC_NATIVE_LIBRARY_DIR = mcAppInfo.nativeLibraryDir;
 			MC_NATIVE_LIBRARY_LOCATION = MC_NATIVE_LIBRARY_DIR + "/libminecraftpe.so";
 			System.out.println("libminecraftpe.so is at " + MC_NATIVE_LIBRARY_LOCATION + " (imported=" + usingImportedApk + ")");
-			checkArch();
+			if (!arm64HostMode) {
+				checkArch();
+			}
 			minecraftApkForwardLocked = !mcAppInfo.sourceDir.equals(mcAppInfo.publicSourceDir);
 			int minecraftVersionCode = mcPkgInfo.versionCode;
 			minecraftVersion = MinecraftVersion.getRaw(minecraftVersionCode);
 			if (minecraftVersion == null) {
-				tempSafeMode = true;
-				showDialog(DIALOG_VERSION_MISMATCH_SAFE_MODE);
+				if (!arm64HostMode) {
+					tempSafeMode = true;
+					showDialog(DIALOG_VERSION_MISMATCH_SAFE_MODE);
+				}
 				minecraftVersion = MinecraftVersion.getDefault();
 			}
 			if (minecraftVersion.needsWarning) {
@@ -258,7 +275,7 @@ public class MainActivity extends NativeActivity {
 				!is0140or0141) ||
 				(mcPkgInfo.versionName != null && mcPkgInfo.versionName.startsWith(HALF_SUPPORT_VERSION));
 
-			if (!isSupportedVersion) {
+			if (!isSupportedVersion && !arm64HostMode) {
 				Intent intent = new Intent(this, MinecraftNotSupportedActivity.class);
 				intent.putExtra("minecraftVersion", mcPkgInfo.versionName);
 				intent.putExtra("supportedVersion", "1.1.5");
@@ -271,16 +288,16 @@ public class MainActivity extends NativeActivity {
 				}
 			}
 
-			checkForSubstrate();
-
-			fixMyEpicFail();
-
-			migrateToPatchManager();
+			if (!arm64HostMode) {
+				checkForSubstrate();
+				fixMyEpicFail();
+				migrateToPatchManager();
+			}
 
 			SharedPreferences myprefs = Utils.getPrefs(1);
 			int prepatchedVersionCode = myprefs.getInt("prepatch_version", -1);
 
-			if (prepatchedVersionCode != minecraftVersionCode) {
+			if (!arm64HostMode && prepatchedVersionCode != minecraftVersionCode) {
 				System.out.println("Version updated; forcing prepatch");
 				myprefs.edit().putBoolean("force_prepatch", true).apply();
 				disableAllPatches();
@@ -289,7 +306,7 @@ public class MainActivity extends NativeActivity {
 
 			int lastVersionCode = myprefs.getInt("last_version", -1);
 
-			if (lastVersionCode != minecraftVersionCode) {
+			if (!arm64HostMode && lastVersionCode != minecraftVersionCode) {
 				// don't depend on prepatch
 				Utils.getPrefs(0).edit().putBoolean("zz_texture_pack_enable", false).apply();
 				myprefs.edit().putInt("last_version", minecraftVersionCode).apply();
@@ -322,9 +339,54 @@ public class MainActivity extends NativeActivity {
 			}
 		} catch (Exception e) {
 			e.printStackTrace();
-			Toast.makeText(this, "Can't create package context for the original APK",
-					Toast.LENGTH_LONG).show();
-			finish();
+			if (arm64HostMode) {
+				minecraftApkContext = this;
+			} else {
+				Toast.makeText(this, "Can't create package context for the original APK",
+						Toast.LENGTH_LONG).show();
+				finish();
+				return;
+			}
+		}
+
+		if (arm64HostMode) {
+			textureOverrides.clear();
+			String apkPath = McpeApkManager.getImportedApkFile(this).getAbsolutePath();
+			String bootRes = net.zhuoweizhang.mcpelauncher.host.NativeHostBridge.bootMcpeRuntimeSafe(
+					this, mcAppInfo.nativeLibraryDir, apkPath);
+			if (!"OK".equals(bootRes)) {
+				net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
+						"Stage 4 bootMcpeRuntime FAILED: " + bootRes);
+				Toast.makeText(this, "Ошибка запуска MCPE: " + bootRes, Toast.LENGTH_LONG).show();
+				finish();
+				return;
+			}
+
+			try {
+				org.fmod.FMOD.init(this);
+			} catch (Throwable t) {
+				net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
+						"FMOD.init warning: " + t);
+			}
+			libLoaded = true;
+
+			displayMetrics = new DisplayMetrics();
+			setVolumeControlStream(AudioManager.STREAM_MUSIC);
+			getWindowManager().getDefaultDisplay().getMetrics(displayMetrics);
+
+			net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
+					"Calling NativeActivity super.onCreate() -> ANativeActivity_onCreate...");
+			super.onCreate(savedInstanceState);
+
+			net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
+					"Calling MainActivity.nativeRegisterThis()...");
+			nativeRegisterThis();
+
+			java.net.CookieManager cookieManager = new java.net.CookieManager();
+			java.net.CookieHandler.setDefault(cookieManager);
+
+			net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
+					"LauncherActivity Stage 4 onCreate COMPLETE!");
 			return;
 		}
 
@@ -453,6 +515,10 @@ public class MainActivity extends NativeActivity {
 	@Override
 	protected void onResume() {
 		super.onResume();
+		if (arm64HostMode) {
+			setImmersiveMode(true);
+			return;
+		}
 		if (hasResetSafeModeCounter) {
 			int safeModeCounter = Utils.getPrefs(2).getInt("safe_mode_counter", 0);
 			safeModeCounter++;
@@ -477,15 +543,17 @@ public class MainActivity extends NativeActivity {
 
 	@Override
 	protected void onPause() {
-		nativeSuspend();
+		if (libLoaded) nativeSuspend();
 		super.onPause();
-		Utils.getPrefs(2).edit().putInt("safe_mode_counter", 0).commit();
-		hasResetSafeModeCounter = true;
+		if (!arm64HostMode) {
+			Utils.getPrefs(2).edit().putInt("safe_mode_counter", 0).commit();
+			hasResetSafeModeCounter = true;
+		}
 		hideKeyboardView();
 	}
 
 	public void onDestroy() {
-		nativeUnregisterThis();
+		if (libLoaded) nativeUnregisterThis();
 		super.onDestroy();
 		File lockFile = new File(getFilesDir(), "running.lock");
 		if (lockFile.exists())
@@ -494,15 +562,18 @@ public class MainActivity extends NativeActivity {
 			hoverCar.dismiss();
 			hoverCar = null;
 		}
-		ScriptManager.destroy();
-
-		System.exit(0);
+		if (!arm64HostMode) {
+			ScriptManager.destroy();
+			System.exit(0);
+		}
 	}
 
 	public void onStop() {
-		nativeStopThis();
+		if (libLoaded) nativeStopThis();
 		super.onStop();
-		ScriptTextureDownloader.flushCache();
+		if (!arm64HostMode) {
+			ScriptTextureDownloader.flushCache();
+		}
 		System.gc();
 	}
 
@@ -1112,6 +1183,12 @@ public class MainActivity extends NativeActivity {
 		try {
 			if (forceFallback) {
 				return openFallbackAsset(name);
+			}
+			if (McpeApkManager.hasImportedApk(this)) {
+				is = McpeApkManager.openImportedAsset(this, name, lengthOut);
+				if (is != null) {
+					return is;
+				}
 			}
 			try {
 				is = minecraftApkContext.getAssets().open(name);

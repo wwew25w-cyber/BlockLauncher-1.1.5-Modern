@@ -2,6 +2,7 @@
 #include <string>
 
 #include "bl_log.h"
+#include "mcpe_runtime.h"
 
 namespace {
 
@@ -55,6 +56,21 @@ Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeRunStage3Test(
     std::string report = blhost::RunStage3McpeInitAndJniTest(
             g_java_vm, env, JStringToStd(env, jMcpeLibDir));
     return env->NewStringUTF(report.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeBootMcpeRuntime(
+        JNIEnv* env, jclass /*clazz*/, jobject activityObj, jstring jMcpeLibDir, jstring jMcpeApkPath) {
+    if (!g_java_vm && env) env->GetJavaVM(&g_java_vm);
+    std::string err;
+    bool ok = blhost::McpeRuntime::Instance().Boot(
+            g_java_vm,
+            env,
+            activityObj,
+            JStringToStd(env, jMcpeLibDir),
+            JStringToStd(env, jMcpeApkPath),
+            &err);
+    return env->NewStringUTF(ok ? "OK" : err.c_str());
 }
 
 JNIEXPORT jstring JNICALL

@@ -773,79 +773,122 @@ void JniBridge32::SetupEnv32Table() {
         if (env && a) env->SetObjectArrayElement(a, static_cast<jsize>(cpu.Regs()[2]), el);
         return true;
     });
-    SetEnvSlot(176, "JNIEnv::NewByteArray", [this](GuestCpu& cpu) {
-        JNIEnv* env = GetHostEnv();
-        jbyteArray a = env ? env->NewByteArray(static_cast<jsize>(cpu.Regs()[1])) : nullptr;
-        cpu.Regs()[0] = WrapObject(env, a);
-        if (a) env->DeleteLocalRef(a);
-        return true;
-    });
-    SetEnvSlot(179, "JNIEnv::NewIntArray", [this](GuestCpu& cpu) {
-        JNIEnv* env = GetHostEnv();
-        jintArray a = env ? env->NewIntArray(static_cast<jsize>(cpu.Regs()[1])) : nullptr;
-        cpu.Regs()[0] = WrapObject(env, a);
-        if (a) env->DeleteLocalRef(a);
-        return true;
-    });
-    SetEnvSlot(184, "JNIEnv::GetByteArrayElements", [this](GuestCpu& cpu) {
-        JNIEnv* env = GetHostEnv();
-        jbyteArray a = reinterpret_cast<jbyteArray>(UnwrapObject(cpu.Regs()[1]));
-        if (!env || !a) { cpu.Regs()[0] = 0; return true; }
-        jsize len = env->GetArrayLength(a);
-        uint32_t g = cpu.Memory().GuestMalloc(static_cast<size_t>(len > 0 ? len : 1), 8);
-        if (len > 0) {
-            std::vector<jbyte> tmp(static_cast<size_t>(len));
-            env->GetByteArrayRegion(a, 0, len, tmp.data());
-            cpu.Memory().WriteBytes(g, tmp.data(), static_cast<size_t>(len));
-        }
-        if (cpu.Regs()[2]) cpu.Memory().Write8(cpu.Regs()[2], 1);
-        cpu.Regs()[0] = g;
-        return true;
-    });
-    SetEnvSlot(192, "JNIEnv::ReleaseByteArrayElements", [this](GuestCpu& cpu) {
-        JNIEnv* env = GetHostEnv();
-        jbyteArray a = reinterpret_cast<jbyteArray>(UnwrapObject(cpu.Regs()[1]));
-        uint32_t g = cpu.Regs()[2];
-        int mode = static_cast<int>(cpu.Regs()[3]);
-        if (env && a && g && mode != JNI_ABORT) {
+    // 175..214: All primitive array New / GetElements / ReleaseElements / GetRegion / SetRegion
+    auto register_prim_array = [&](uint32_t offset, auto new_fn, auto get_reg_fn, auto set_reg_fn, size_t elem_sz) {
+        using ElemT = typename std::remove_pointer<decltype(get_reg_fn)>::type;
+        (void)sizeof(ElemT);
+        SetEnvSlot(175 + offset, "JNIEnv::NewPrimArray", [this, new_fn](GuestCpu& cpu) {
+            JNIEnv* env = GetHostEnv();
+            jobject a = env ? new_fn(env, static_cast<jsize>(cpu.Regs()[1])) : nullptr;
+            cpu.Regs()[0] = WrapObject(env, a);
+            if (a) env->DeleteLocalRef(a);
+            return true;
+        });
+        SetEnvSlot(183 + offset, "JNIEnv::GetPrimArrayElements", [this, get_reg_fn, elem_sz](GuestCpu& cpu) {
+            JNIEnv* env = GetHostEnv();
+            jarray a = reinterpret_cast<jarray>(UnwrapObject(cpu.Regs()[1]));
+            if (!env || !a) { cpu.Regs()[0] = 0; return true; }
             jsize len = env->GetArrayLength(a);
-            if (len > 0) {
-                std::vector<jbyte> tmp(static_cast<size_t>(len));
-                cpu.Memory().ReadBytes(g, tmp.data(), static_cast<size_t>(len));
-                env->SetByteArrayRegion(a, 0, len, tmp.data());
+            size_t bytes = static_cast<size_t>(len > 0 ? len : 1) * elem_sz;
+            uint32_t g = cpu.Memory().GuestMalloc(bytes, 8);
+            if (len > 0 && g) {
+                std::vector<uint8_t> tmp(bytes);
+                get_reg_fn(env, a, 0, len, tmp.data());
+                cpu.Memory().WriteBytes(g, tmp.data(), bytes);
             }
-        }
-        if (g && mode != JNI_COMMIT) cpu.Memory().GuestFree(g);
-        return true;
-    });
-    SetEnvSlot(200, "JNIEnv::GetByteArrayRegion", [this](GuestCpu& cpu) {
-        JNIEnv* env = GetHostEnv();
-        jbyteArray a = reinterpret_cast<jbyteArray>(UnwrapObject(cpu.Regs()[1]));
-        jsize start = static_cast<jsize>(cpu.Regs()[2]);
-        jsize len = static_cast<jsize>(cpu.Regs()[3]);
-        uint32_t dst = cpu.Memory().Read32(cpu.Regs()[13]);
-        if (env && a && len > 0 && dst) {
-            std::vector<jbyte> tmp(static_cast<size_t>(len));
-            env->GetByteArrayRegion(a, start, len, tmp.data());
-            cpu.Memory().WriteBytes(dst, tmp.data(), static_cast<size_t>(len));
-        }
-        return true;
-    });
-    SetEnvSlot(208, "JNIEnv::SetByteArrayRegion", [this](GuestCpu& cpu) {
-        JNIEnv* env = GetHostEnv();
-        jbyteArray a = reinterpret_cast<jbyteArray>(UnwrapObject(cpu.Regs()[1]));
-        jsize start = static_cast<jsize>(cpu.Regs()[2]);
-        jsize len = static_cast<jsize>(cpu.Regs()[3]);
-        uint32_t src = cpu.Memory().Read32(cpu.Regs()[13]);
-        if (env && a && len > 0 && src) {
-            std::vector<jbyte> tmp(static_cast<size_t>(len));
-            cpu.Memory().ReadBytes(src, tmp.data(), static_cast<size_t>(len));
-            env->SetByteArrayRegion(a, start, len, tmp.data());
-        }
-        return true;
-    });
+            if (cpu.Regs()[2]) cpu.Memory().Write8(cpu.Regs()[2], 1);
+            cpu.Regs()[0] = g;
+            return true;
+        });
+        SetEnvSlot(191 + offset, "JNIEnv::ReleasePrimArrayElements", [this, set_reg_fn, elem_sz](GuestCpu& cpu) {
+            JNIEnv* env = GetHostEnv();
+            jarray a = reinterpret_cast<jarray>(UnwrapObject(cpu.Regs()[1]));
+            uint32_t g = cpu.Regs()[2];
+            int mode = static_cast<int>(cpu.Regs()[3]);
+            if (env && a && g && mode != JNI_ABORT) {
+                jsize len = env->GetArrayLength(a);
+                if (len > 0) {
+                    size_t bytes = static_cast<size_t>(len) * elem_sz;
+                    std::vector<uint8_t> tmp(bytes);
+                    cpu.Memory().ReadBytes(g, tmp.data(), bytes);
+                    set_reg_fn(env, a, 0, len, tmp.data());
+                }
+            }
+            if (g && mode != JNI_COMMIT) cpu.Memory().GuestFree(g);
+            return true;
+        });
+        SetEnvSlot(199 + offset, "JNIEnv::GetPrimArrayRegion", [this, get_reg_fn, elem_sz](GuestCpu& cpu) {
+            JNIEnv* env = GetHostEnv();
+            jarray a = reinterpret_cast<jarray>(UnwrapObject(cpu.Regs()[1]));
+            jsize start = static_cast<jsize>(cpu.Regs()[2]);
+            jsize len = static_cast<jsize>(cpu.Regs()[3]);
+            uint32_t dst = cpu.Memory().Read32(cpu.Regs()[13]);
+            if (env && a && len > 0 && dst) {
+                size_t bytes = static_cast<size_t>(len) * elem_sz;
+                std::vector<uint8_t> tmp(bytes);
+                get_reg_fn(env, a, start, len, tmp.data());
+                cpu.Memory().WriteBytes(dst, tmp.data(), bytes);
+            }
+            return true;
+        });
+        SetEnvSlot(207 + offset, "JNIEnv::SetPrimArrayRegion", [this, set_reg_fn, elem_sz](GuestCpu& cpu) {
+            JNIEnv* env = GetHostEnv();
+            jarray a = reinterpret_cast<jarray>(UnwrapObject(cpu.Regs()[1]));
+            jsize start = static_cast<jsize>(cpu.Regs()[2]);
+            jsize len = static_cast<jsize>(cpu.Regs()[3]);
+            uint32_t src = cpu.Memory().Read32(cpu.Regs()[13]);
+            if (env && a && len > 0 && src) {
+                size_t bytes = static_cast<size_t>(len) * elem_sz;
+                std::vector<uint8_t> tmp(bytes);
+                cpu.Memory().ReadBytes(src, tmp.data(), bytes);
+                set_reg_fn(env, a, start, len, tmp.data());
+            }
+            return true;
+        });
+    };
 
-    // 215..219: RegisterNatives, UnregisterNatives, MonitorEnter/Exit, GetJavaVM
+    register_prim_array(0,
+        +[](JNIEnv* e, jsize n) -> jobject { return e->NewBooleanArray(n); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, void* b) { e->GetBooleanArrayRegion(reinterpret_cast<jbooleanArray>(a), s, l, static_cast<jboolean*>(b)); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, const void* b) { e->SetBooleanArrayRegion(reinterpret_cast<jbooleanArray>(a), s, l, static_cast<const jboolean*>(b)); },
+        sizeof(jboolean));
+    register_prim_array(1,
+        +[](JNIEnv* e, jsize n) -> jobject { return e->NewByteArray(n); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, void* b) { e->GetByteArrayRegion(reinterpret_cast<jbyteArray>(a), s, l, static_cast<jbyte*>(b)); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, const void* b) { e->SetByteArrayRegion(reinterpret_cast<jbyteArray>(a), s, l, static_cast<const jbyte*>(b)); },
+        sizeof(jbyte));
+    register_prim_array(2,
+        +[](JNIEnv* e, jsize n) -> jobject { return e->NewCharArray(n); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, void* b) { e->GetCharArrayRegion(reinterpret_cast<jcharArray>(a), s, l, static_cast<jchar*>(b)); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, const void* b) { e->SetCharArrayRegion(reinterpret_cast<jcharArray>(a), s, l, static_cast<const jchar*>(b)); },
+        sizeof(jchar));
+    register_prim_array(3,
+        +[](JNIEnv* e, jsize n) -> jobject { return e->NewShortArray(n); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, void* b) { e->GetShortArrayRegion(reinterpret_cast<jshortArray>(a), s, l, static_cast<jshort*>(b)); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, const void* b) { e->SetShortArrayRegion(reinterpret_cast<jshortArray>(a), s, l, static_cast<const jshort*>(b)); },
+        sizeof(jshort));
+    register_prim_array(4,
+        +[](JNIEnv* e, jsize n) -> jobject { return e->NewIntArray(n); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, void* b) { e->GetIntArrayRegion(reinterpret_cast<jintArray>(a), s, l, static_cast<jint*>(b)); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, const void* b) { e->SetIntArrayRegion(reinterpret_cast<jintArray>(a), s, l, static_cast<const jint*>(b)); },
+        sizeof(jint));
+    register_prim_array(5,
+        +[](JNIEnv* e, jsize n) -> jobject { return e->NewLongArray(n); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, void* b) { e->GetLongArrayRegion(reinterpret_cast<jlongArray>(a), s, l, static_cast<jlong*>(b)); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, const void* b) { e->SetLongArrayRegion(reinterpret_cast<jlongArray>(a), s, l, static_cast<const jlong*>(b)); },
+        sizeof(jlong));
+    register_prim_array(6,
+        +[](JNIEnv* e, jsize n) -> jobject { return e->NewFloatArray(n); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, void* b) { e->GetFloatArrayRegion(reinterpret_cast<jfloatArray>(a), s, l, static_cast<jfloat*>(b)); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, const void* b) { e->SetFloatArrayRegion(reinterpret_cast<jfloatArray>(a), s, l, static_cast<const jfloat*>(b)); },
+        sizeof(jfloat));
+    register_prim_array(7,
+        +[](JNIEnv* e, jsize n) -> jobject { return e->NewDoubleArray(n); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, void* b) { e->GetDoubleArrayRegion(reinterpret_cast<jdoubleArray>(a), s, l, static_cast<jdouble*>(b)); },
+        +[](JNIEnv* e, jarray a, jsize s, jsize l, const void* b) { e->SetDoubleArrayRegion(reinterpret_cast<jdoubleArray>(a), s, l, static_cast<const jdouble*>(b)); },
+        sizeof(jdouble));
+
+    // 215..232: RegisterNatives, Monitor, GetJavaVM, Critical, DirectByteBuffer
     SetEnvSlot(215, "JNIEnv::RegisterNatives", [this](GuestCpu& cpu) {
         uint32_t cls_handle = cpu.Regs()[1];
         uint32_t methods_addr = cpu.Regs()[2];
@@ -877,6 +920,107 @@ void JniBridge32::SetupEnv32Table() {
     SetEnvSlot(219, "JNIEnv::GetJavaVM", [this](GuestCpu& cpu) {
         if (cpu.Regs()[1]) cpu.Memory().Write32(cpu.Regs()[1], vm32_addr_);
         cpu.Regs()[0] = JNI_OK;
+        return true;
+    });
+    SetEnvSlot(220, "JNIEnv::GetStringRegion", [this](GuestCpu& cpu) {
+        JNIEnv* env = GetHostEnv();
+        jstring s = reinterpret_cast<jstring>(UnwrapObject(cpu.Regs()[1]));
+        jsize start = static_cast<jsize>(cpu.Regs()[2]);
+        jsize len = static_cast<jsize>(cpu.Regs()[3]);
+        uint32_t dst = cpu.Memory().Read32(cpu.Regs()[13]);
+        if (env && s && len > 0 && dst) {
+            std::vector<jchar> tmp(static_cast<size_t>(len));
+            env->GetStringRegion(s, start, len, tmp.data());
+            cpu.Memory().WriteBytes(dst, tmp.data(), static_cast<size_t>(len) * sizeof(jchar));
+        }
+        return true;
+    });
+    SetEnvSlot(221, "JNIEnv::GetStringUTFRegion", [this](GuestCpu& cpu) {
+        JNIEnv* env = GetHostEnv();
+        jstring s = reinterpret_cast<jstring>(UnwrapObject(cpu.Regs()[1]));
+        jsize start = static_cast<jsize>(cpu.Regs()[2]);
+        jsize len = static_cast<jsize>(cpu.Regs()[3]);
+        uint32_t dst = cpu.Memory().Read32(cpu.Regs()[13]);
+        if (env && s && len > 0 && dst) {
+            std::vector<char> tmp(static_cast<size_t>(len) * 3 + 4, 0);
+            env->GetStringUTFRegion(s, start, len, tmp.data());
+            cpu.Memory().WriteBytes(dst, tmp.data(), std::strlen(tmp.data()) + 1);
+        }
+        return true;
+    });
+    SetEnvSlot(222, "JNIEnv::GetPrimitiveArrayCritical", [this](GuestCpu& cpu) {
+        JNIEnv* env = GetHostEnv();
+        jarray a = reinterpret_cast<jarray>(UnwrapObject(cpu.Regs()[1]));
+        if (!env || !a) { cpu.Regs()[0] = 0; return true; }
+        jsize len = env->GetArrayLength(a);
+        // Copy via host critical pointer (works for any primitive array type!)
+        void* host_p = env->GetPrimitiveArrayCritical(a, nullptr);
+        if (!host_p) { cpu.Regs()[0] = 0; return true; }
+        // Conservative size: assume up to 4 bytes/elem if unknown; byte/int arrays are most common
+        size_t bytes = static_cast<size_t>(len > 0 ? len : 1) * 4u;
+        uint32_t g = cpu.Memory().GuestMalloc(bytes, 8);
+        if (g && len > 0) cpu.Memory().WriteBytes(g, host_p, static_cast<size_t>(len));
+        env->ReleasePrimitiveArrayCritical(a, host_p, JNI_ABORT);
+        if (cpu.Regs()[2]) cpu.Memory().Write8(cpu.Regs()[2], 1);
+        cpu.Regs()[0] = g;
+        return true;
+    });
+    SetEnvSlot(223, "JNIEnv::ReleasePrimitiveArrayCritical", [](GuestCpu& cpu) {
+        if (cpu.Regs()[2] && static_cast<int>(cpu.Regs()[3]) != JNI_COMMIT) {
+            cpu.Memory().GuestFree(cpu.Regs()[2]);
+        }
+        return true;
+    });
+    SetEnvSlot(224, "JNIEnv::GetStringCritical", [this](GuestCpu& cpu) {
+        JNIEnv* env = GetHostEnv();
+        jstring s = reinterpret_cast<jstring>(UnwrapObject(cpu.Regs()[1]));
+        if (!env || !s) { cpu.Regs()[0] = 0; return true; }
+        jsize len = env->GetStringLength(s);
+        const jchar* chars = env->GetStringChars(s, nullptr);
+        uint32_t g = cpu.Memory().GuestMalloc(static_cast<size_t>(len + 1) * 2u, 4);
+        if (chars && len > 0) cpu.Memory().WriteBytes(g, chars, static_cast<size_t>(len) * 2u);
+        cpu.Memory().Write16(g + static_cast<uint32_t>(len) * 2u, 0);
+        if (chars) env->ReleaseStringChars(s, chars);
+        if (cpu.Regs()[2]) cpu.Memory().Write8(cpu.Regs()[2], 1);
+        cpu.Regs()[0] = g;
+        return true;
+    });
+    SetEnvSlot(225, "JNIEnv::ReleaseStringCritical", [](GuestCpu& cpu) {
+        if (cpu.Regs()[2]) cpu.Memory().GuestFree(cpu.Regs()[2]);
+        return true;
+    });
+    SetEnvSlot(229, "JNIEnv::NewDirectByteBuffer", [this](GuestCpu& cpu) {
+        JNIEnv* env = GetHostEnv();
+        uint32_t g_addr = cpu.Regs()[1];
+        // ARM32 AAPCS: R0=env, R1=addr, R2:R3=capacity(jlong)
+        jlong cap = static_cast<jlong>(static_cast<uint64_t>(cpu.Regs()[2]) | (static_cast<uint64_t>(cpu.Regs()[3]) << 32));
+        void* host_p = g_addr ? cpu.Memory().GuestToHost(g_addr) : nullptr;
+        jobject buf = (env && host_p && cap > 0) ? env->NewDirectByteBuffer(host_p, cap) : nullptr;
+        cpu.Regs()[0] = WrapObject(env, buf);
+        if (buf) env->DeleteLocalRef(buf);
+        return true;
+    });
+    SetEnvSlot(230, "JNIEnv::GetDirectBufferAddress", [this](GuestCpu& cpu) {
+        JNIEnv* env = GetHostEnv();
+        jobject buf = UnwrapObject(cpu.Regs()[1]);
+        void* host_p = (env && buf) ? env->GetDirectBufferAddress(buf) : nullptr;
+        jlong cap = (env && buf) ? env->GetDirectBufferCapacity(buf) : 0;
+        if (!host_p || cap <= 0) {
+            cpu.Regs()[0] = 0;
+            return true;
+        }
+        uint32_t g = cpu.Memory().GuestMalloc(static_cast<size_t>(cap), 8);
+        if (g) cpu.Memory().WriteBytes(g, host_p, static_cast<size_t>(cap));
+        cpu.Regs()[0] = g;
+        return true;
+    });
+    SetEnvSlot(231, "JNIEnv::GetDirectBufferCapacity", [this](GuestCpu& cpu) {
+        JNIEnv* env = GetHostEnv();
+        jobject buf = UnwrapObject(cpu.Regs()[1]);
+        jlong cap = (env && buf) ? env->GetDirectBufferCapacity(buf) : -1;
+        uint64_t u = static_cast<uint64_t>(cap);
+        cpu.Regs()[0] = static_cast<uint32_t>(u & 0xFFFFFFFFu);
+        cpu.Regs()[1] = static_cast<uint32_t>(u >> 32);
         return true;
     });
     SetEnvSlot(232, "JNIEnv::GetObjectRefType", [](GuestCpu& cpu) {

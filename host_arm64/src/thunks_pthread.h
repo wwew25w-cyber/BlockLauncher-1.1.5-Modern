@@ -28,6 +28,9 @@ public:
     // Returns total number of worker threads spawned via pthread_create.
     size_t SpawnedThreadCount() const { return spawned_count_.load(); }
 
+    // Sets per-worker SVC watchdog limit (0 = unlimited, used in live Stage 4 gameplay).
+    void SetWorkerMaxSvcCalls(uint64_t limit) { worker_max_svc_calls_.store(limit); }
+
     // Joins or cleanly detaches remaining worker threads before VM teardown.
     void Shutdown();
 
@@ -59,6 +62,7 @@ private:
     uint32_t next_key_ = 1;
     std::unordered_map<uint64_t, uint32_t> tls_values_;
     std::atomic<size_t> spawned_count_{0};
+    std::atomic<uint64_t> worker_max_svc_calls_{0};
     std::atomic<bool> shutting_down_{false};
 };
 

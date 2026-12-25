@@ -30,7 +30,11 @@ add_library(blhost SHARED
     src/thunks_posix.cpp
     src/thunks_pthread.cpp
     src/jni_bridge_32.cpp
+    src/apk_asset_reader.cpp
+    src/thunks_android.cpp
+    src/thunks_egl_gles.cpp
     src/elf32_loader.cpp
+    src/mcpe_runtime.cpp
     src/stage2_runner.cpp
     src/stage3_runner.cpp
     src/jni_bridge.cpp
@@ -44,6 +48,9 @@ target_link_libraries(blhost PRIVATE
     dynarmic
     log
     android
+    EGL
+    GLESv3
+    z
 )
 
 target_compile_options(blhost PRIVATE

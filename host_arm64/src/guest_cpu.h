@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "dynarmic/interface/A32/a32.h"
 #include "dynarmic/interface/A32/coprocessor.h"
@@ -25,8 +26,8 @@ class GuestCpu {
 public:
     using SvcHandler = std::function<bool(GuestCpu&, uint32_t swi)>;
 
-    static constexpr size_t kMaxNestingDepth = 4;
-    static constexpr size_t kTotalMonitorProcs = 128;
+    static constexpr size_t kMaxNestingDepth = 6;
+    static constexpr size_t kTotalMonitorProcs = 256;
 
     GuestCpu(GuestMemory& memory,
              SvcHandler svc_handler,
@@ -41,12 +42,18 @@ public:
     GuestCpu& operator=(const GuestCpu&) = delete;
 
     // Invokes an ARM or Thumb-2 function at fn_addr (bit 0 = Thumb flag).
-    // Supports re-entrant nested calls (e.g. from qsort or pthread_once thunks).
+    // Supports re-entrant nested calls (e.g. from qsort, pthread_once, or ALooper callbacks).
     GuestCallResult CallGuestFunction(uint32_t fn_addr,
                                       uint32_t r0 = 0,
                                       uint32_t r1 = 0,
                                       uint32_t r2 = 0,
                                       uint32_t r3 = 0);
+
+    // Invokes an ARM or Thumb-2 function with arbitrary 32-bit AAPCS register + stack args.
+    GuestCallResult CallGuestFunctionArgs(uint32_t fn_addr,
+                                          const std::vector<uint32_t>& args);
+
+    void InvalidateCacheRange(uint32_t vaddr, size_t size);
 
     std::array<uint32_t, 16>& Regs();
     std::array<uint32_t, 64>& ExtRegs();
@@ -68,6 +75,8 @@ public:
     uint64_t TotalSvcCalls() const { return total_svc_calls_; }
     void ResetSvcCounter() { total_svc_calls_ = 0; }
     void SetMaxSvcCalls(uint64_t limit) { max_svc_calls_ = limit; }
+
+    static GuestCpu* CurrentThreadCpu();
 
     // Shared guest SIGILL handler (for OpenSSL/BoringSSL CPU feature probing via sigaction + sigsetjmp)
     static void SetGlobalSigIllHandler(uint32_t handler_addr);
