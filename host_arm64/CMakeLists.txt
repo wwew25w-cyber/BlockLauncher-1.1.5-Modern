@@ -24,6 +24,11 @@ add_subdirectory("${DYNARMIC_DIR}" "${CMAKE_BINARY_DIR}/dynarmic")
 add_library(blhost SHARED
     src/bl_log.cpp
     src/dynarmic_selftest.cpp
+    src/guest_memory.cpp
+    src/guest_cpu.cpp
+    src/thunk_registry.cpp
+    src/elf32_loader.cpp
+    src/stage2_runner.cpp
     src/jni_bridge.cpp
 )
 

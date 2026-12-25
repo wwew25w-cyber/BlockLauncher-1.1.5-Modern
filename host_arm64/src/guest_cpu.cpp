@@ -1,0 +1,360 @@
+#include "guest_cpu.h"
+#include "bl_log.h"
+
+#include <cstdio>
+
+namespace blhost {
+
+class GuestCpu::AndroidCp15 final : public Dynarmic::A32::Coprocessor {
+public:
+    AndroidCp15(uint32_t* tpidruro, uint32_t* tpidrurw)
+        : tpidruro_(tpidruro), tpidrurw_(tpidrurw) {}
+
+    std::optional<Callback> CompileInternalOperation(
+            bool /*two*/, unsigned /*opc1*/, Dynarmic::A32::CoprocReg /*CRd*/,
+            Dynarmic::A32::CoprocReg /*CRn*/, Dynarmic::A32::CoprocReg /*CRm*/,
+            unsigned /*opc2*/) override {
+        return std::nullopt;
+    }
+
+    CallbackOrAccessOneWord CompileSendOneWord(
+            bool two, unsigned opc1, Dynarmic::A32::CoprocReg CRn,
+            Dynarmic::A32::CoprocReg CRm, unsigned opc2) override {
+        if (!two && opc1 == 0 && CRn == Dynarmic::A32::CoprocReg::C13 &&
+            CRm == Dynarmic::A32::CoprocReg::C0 && opc2 == 2) {
+            return tpidrurw_;
+        }
+        // Legacy ARMv6/v7 CP15 barrier ops (DSB/DMB/ISB via c7): treat as safe no-op
+        if (!two && opc1 == 0 && CRn == Dynarmic::A32::CoprocReg::C7) {
+            return Callback{&NoOpWrite, std::nullopt};
+        }
+        return std::monostate{};
+    }
+
+    CallbackOrAccessTwoWords CompileSendTwoWords(
+            bool /*two*/, unsigned /*opc*/, Dynarmic::A32::CoprocReg /*CRm*/) override {
+        return std::monostate{};
+    }
+
+    CallbackOrAccessOneWord CompileGetOneWord(
+            bool two, unsigned opc1, Dynarmic::A32::CoprocReg CRn,
+            Dynarmic::A32::CoprocReg CRm, unsigned opc2) override {
+        if (!two && opc1 == 0 && CRn == Dynarmic::A32::CoprocReg::C13 &&
+            CRm == Dynarmic::A32::CoprocReg::C0) {
+            if (opc2 == 3) return tpidruro_;  // TPIDRURO (Android Bionic TLS)
+            if (opc2 == 2) return tpidrurw_;  // TPIDRURW
+        }
+        return std::monostate{};
+    }
+
+    CallbackOrAccessTwoWords CompileGetTwoWords(
+            bool /*two*/, unsigned /*opc*/, Dynarmic::A32::CoprocReg /*CRm*/) override {
+        return std::monostate{};
+    }
+
+    std::optional<Callback> CompileLoadWords(
+            bool /*two*/, bool /*long_transfer*/, Dynarmic::A32::CoprocReg /*CRd*/,
+            std::optional<uint8_t> /*option*/) override {
+        return std::nullopt;
+    }
+
+    std::optional<Callback> CompileStoreWords(
+            bool /*two*/, bool /*long_transfer*/, Dynarmic::A32::CoprocReg /*CRd*/,
+            std::optional<uint8_t> /*option*/) override {
+        return std::nullopt;
+    }
+
+private:
+    static uint64_t NoOpWrite(void* /*user_arg*/, uint32_t /*arg0*/, uint32_t /*arg1*/) {
+        return 0;
+    }
+
+    uint32_t* tpidruro_;
+    uint32_t* tpidrurw_;
+};
+
+class GuestCpu::Callbacks final : public Dynarmic::A32::UserCallbacks {
+public:
+    Callbacks(GuestCpu& cpu, JitSlot& slot) : cpu_(cpu), slot_(slot) {}
+
+    std::optional<uint32_t> MemoryReadCode(uint32_t vaddr) override {
+        if (!cpu_.memory_.IsMapped(vaddr)) {
+            ReportMemoryFault("EXEC", vaddr);
+            return std::nullopt;
+        }
+        return cpu_.memory_.Read32(vaddr);
+    }
+
+    uint8_t MemoryRead8(uint32_t vaddr) override {
+        if (!cpu_.memory_.IsMapped(vaddr)) {
+            ReportMemoryFault("READ8", vaddr);
+            return 0;
+        }
+        return cpu_.memory_.Read8(vaddr);
+    }
+
+    uint16_t MemoryRead16(uint32_t vaddr) override {
+        if (!cpu_.memory_.IsMapped(vaddr)) {
+            ReportMemoryFault("READ16", vaddr);
+            return 0;
+        }
+        return cpu_.memory_.Read16(vaddr);
+    }
+
+    uint32_t MemoryRead32(uint32_t vaddr) override {
+        if (!cpu_.memory_.IsMapped(vaddr)) {
+            ReportMemoryFault("READ32", vaddr);
+            return 0;
+        }
+        return cpu_.memory_.Read32(vaddr);
+    }
+
+    uint64_t MemoryRead64(uint32_t vaddr) override {
+        if (!cpu_.memory_.IsMapped(vaddr)) {
+            ReportMemoryFault("READ64", vaddr);
+            return 0;
+        }
+        return cpu_.memory_.Read64(vaddr);
+    }
+
+    void MemoryWrite8(uint32_t vaddr, uint8_t value) override {
+        if (!cpu_.memory_.IsMapped(vaddr)) {
+            ReportMemoryFault("WRITE8", vaddr);
+            return;
+        }
+        cpu_.memory_.Write8(vaddr, value);
+    }
+
+    void MemoryWrite16(uint32_t vaddr, uint16_t value) override {
+        if (!cpu_.memory_.IsMapped(vaddr)) {
+            ReportMemoryFault("WRITE16", vaddr);
+            return;
+        }
+        cpu_.memory_.Write16(vaddr, value);
+    }
+
+    void MemoryWrite32(uint32_t vaddr, uint32_t value) override {
+        if (!cpu_.memory_.IsMapped(vaddr)) {
+            ReportMemoryFault("WRITE32", vaddr);
+            return;
+        }
+        cpu_.memory_.Write32(vaddr, value);
+    }
+
+    void MemoryWrite64(uint32_t vaddr, uint64_t value) override {
+        if (!cpu_.memory_.IsMapped(vaddr)) {
+            ReportMemoryFault("WRITE64", vaddr);
+            return;
+        }
+        cpu_.memory_.Write64(vaddr, value);
+    }
+
+    bool MemoryWriteExclusive8(uint32_t vaddr, uint8_t value, uint8_t expected) override {
+        return cpu_.memory_.CompareExchange8(vaddr, expected, value);
+    }
+
+    bool MemoryWriteExclusive16(uint32_t vaddr, uint16_t value, uint16_t expected) override {
+        return cpu_.memory_.CompareExchange16(vaddr, expected, value);
+    }
+
+    bool MemoryWriteExclusive32(uint32_t vaddr, uint32_t value, uint32_t expected) override {
+        return cpu_.memory_.CompareExchange32(vaddr, expected, value);
+    }
+
+    bool MemoryWriteExclusive64(uint32_t vaddr, uint64_t value, uint64_t expected) override {
+        return cpu_.memory_.CompareExchange64(vaddr, expected, value);
+    }
+
+    void InterpreterFallback(uint32_t pc, size_t num_instructions) override {
+        char buf[160];
+        snprintf(buf, sizeof(buf), "InterpreterFallback at PC=0x%08x (count=%zu)", pc, num_instructions);
+        cpu_.HaltWithError(buf);
+    }
+
+    void CallSVC(uint32_t swi) override {
+        if (swi == GuestMemory::kSvcReturnToHost) {
+            cpu_.HaltReturn();
+            return;
+        }
+        cpu_.total_svc_calls_++;
+        if (cpu_.total_svc_calls_ > cpu_.max_svc_calls_) {
+            char buf[160];
+            snprintf(buf, sizeof(buf), "Watchdog: exceeded %llu SVC calls (last swi=%u, LR=0x%08x)",
+                     static_cast<unsigned long long>(cpu_.max_svc_calls_),
+                     swi, slot_.jit->Regs()[14]);
+            cpu_.HaltWithError(buf);
+            return;
+        }
+        if (cpu_.svc_handler_) {
+            if (!cpu_.svc_handler_(cpu_, swi)) {
+                if (cpu_.last_error_.empty()) {
+                    char buf[128];
+                    snprintf(buf, sizeof(buf), "SVC #%u halted execution (LR=0x%08x)",
+                             swi, slot_.jit->Regs()[14]);
+                    cpu_.HaltWithError(buf);
+                } else {
+                    slot_.jit->HaltExecution();
+                }
+            }
+        } else {
+            cpu_.HaltWithError("No SVC handler registered");
+        }
+    }
+
+    void ExceptionRaised(uint32_t pc, Dynarmic::A32::Exception exception) override {
+        uint32_t lr = slot_.jit ? slot_.jit->Regs()[14] : 0;
+        uint32_t sp = slot_.jit ? slot_.jit->Regs()[13] : 0;
+        char buf[192];
+        snprintf(buf, sizeof(buf), "Guest Exception %d at PC=0x%08x LR=0x%08x SP=0x%08x",
+                 static_cast<int>(exception), pc, lr, sp);
+        cpu_.HaltWithError(buf);
+    }
+
+    void AddTicks(uint64_t /*ticks*/) override {}
+    uint64_t GetTicksRemaining() override { return 10000000; }
+
+private:
+    void ReportMemoryFault(const char* op, uint32_t vaddr) {
+        uint32_t pc = slot_.jit ? slot_.jit->Regs()[15] : 0;
+        uint32_t lr = slot_.jit ? slot_.jit->Regs()[14] : 0;
+        uint32_t sp = slot_.jit ? slot_.jit->Regs()[13] : 0;
+        char buf[220];
+        snprintf(buf, sizeof(buf), "Unmapped guest memory %s at 0x%08x (PC=0x%08x LR=0x%08x SP=0x%08x)",
+                 op, vaddr, pc, lr, sp);
+        cpu_.HaltWithError(buf);
+    }
+
+    GuestCpu& cpu_;
+    JitSlot& slot_;
+};
+
+GuestCpu::GuestCpu(GuestMemory& memory, SvcHandler svc_handler)
+    : memory_(memory),
+      svc_handler_(std::move(svc_handler)),
+      monitor_(kMaxNestingDepth),
+      cp15_(std::make_shared<AndroidCp15>(&tpidruro_, &tpidrurw_)) {}
+
+GuestCpu::~GuestCpu() = default;
+
+GuestCpu::JitSlot* GuestCpu::AcquireSlot() {
+    for (size_t i = 0; i < kMaxNestingDepth; ++i) {
+        if (!slots_[i].in_use) {
+            if (!slots_[i].jit) {
+                slots_[i].callbacks = std::make_unique<Callbacks>(*this, slots_[i]);
+                Dynarmic::A32::UserConfig cfg{};
+                cfg.callbacks = slots_[i].callbacks.get();
+                cfg.processor_id = i;
+                cfg.global_monitor = &monitor_;
+                cfg.arch_version = Dynarmic::A32::ArchVersion::v7;
+                cfg.page_table = &memory_.PageTable();
+                cfg.absolute_offset_page_table = false;
+                cfg.coprocessors[15] = cp15_;
+                cfg.enable_cycle_counting = false;
+                cfg.always_little_endian = true;
+                cfg.define_unpredictable_behaviour = true;
+                cfg.code_cache_size = (i == 0) ? (32 * 1024 * 1024) : (8 * 1024 * 1024);
+                slots_[i].jit = std::make_unique<Dynarmic::A32::Jit>(cfg);
+            }
+            slots_[i].in_use = true;
+            return &slots_[i];
+        }
+    }
+    return nullptr;
+}
+
+GuestCallResult GuestCpu::CallGuestFunction(uint32_t fn_addr,
+                                            uint32_t r0,
+                                            uint32_t r1,
+                                            uint32_t r2,
+                                            uint32_t r3) {
+    GuestCallResult res{};
+    if (fn_addr == 0) {
+        res.error = "Attempted to call NULL guest function";
+        return res;
+    }
+
+    JitSlot* slot = AcquireSlot();
+    if (!slot) {
+        res.error = "Exceeded max nested guest call depth";
+        return res;
+    }
+
+    // Save outer active state so nested calls (e.g. qsort / pthread_once) restore cleanly
+    JitSlot* prev_slot = active_slot_;
+    uint32_t prev_sp = current_sp_;
+    std::string prev_err = last_error_;
+    bool prev_returned = returned_cleanly_;
+
+    // Reserve clean 8-byte aligned stack below caller's SP if nested
+    uint32_t call_sp = prev_slot ? ((prev_slot->jit->Regs()[13] - 128u) & ~7u) : current_sp_;
+    active_slot_ = slot;
+    current_sp_ = call_sp;
+    last_error_.clear();
+    returned_cleanly_ = false;
+
+    auto& jit = *slot->jit;
+    jit.Reset();
+    const bool is_thumb = (fn_addr & 1u) != 0;
+    jit.SetCpsr(is_thumb ? 0x00000030u : 0x00000010u);
+    jit.SetFpscr(0);
+    auto& regs = jit.Regs();
+    regs.fill(0);
+    regs[0] = r0;
+    regs[1] = r1;
+    regs[2] = r2;
+    regs[3] = r3;
+    regs[13] = call_sp;
+    regs[14] = GuestMemory::kReturnSentinelAddr;
+    regs[15] = fn_addr & ~1u;
+
+    jit.Run();
+
+    res.r0 = jit.Regs()[0];
+    res.r1 = jit.Regs()[1];
+    res.ok = returned_cleanly_ && last_error_.empty();
+    res.error = last_error_;
+
+    // Restore outer slot state
+    slot->in_use = false;
+    active_slot_ = prev_slot;
+    current_sp_ = prev_sp;
+    if (prev_slot) {
+        // Propagate inner fatal error outward if needed
+        if (res.ok) {
+            last_error_ = prev_err;
+            returned_cleanly_ = prev_returned;
+        }
+    }
+    return res;
+}
+
+std::array<uint32_t, 16>& GuestCpu::Regs() {
+    return active_slot_->jit->Regs();
+}
+
+std::array<uint32_t, 64>& GuestCpu::ExtRegs() {
+    return active_slot_->jit->ExtRegs();
+}
+
+uint32_t GuestCpu::Cpsr() const {
+    return active_slot_->jit->Cpsr();
+}
+
+void GuestCpu::HaltWithError(const std::string& err) {
+    if (last_error_.empty()) {
+        last_error_ = err;
+        LogError("GuestCpu HALT: %s", err.c_str());
+    }
+    if (active_slot_ && active_slot_->jit) {
+        active_slot_->jit->HaltExecution();
+    }
+}
+
+void GuestCpu::HaltReturn() {
+    returned_cleanly_ = true;
+    if (active_slot_ && active_slot_->jit) {
+        active_slot_->jit->HaltExecution();
+    }
+}
+
+}  // namespace blhost

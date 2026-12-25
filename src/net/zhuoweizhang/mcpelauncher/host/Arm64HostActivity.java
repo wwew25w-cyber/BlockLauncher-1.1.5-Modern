@@ -21,11 +21,12 @@ import net.zhuoweizhang.mcpelauncher.R;
 import net.zhuoweizhang.mcpelauncher.Utils;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 
 /**
- * Stage 1 ARM64 Host entry screen.
- * Verifies arm64-v8a installation, Dynarmic A32 JIT execution, SVC thunking,
- * MCPE 1.1.5 APK sandbox import, and provides one-tap crash/diagnostic log copying.
+ * ARM64 Host diagnostic & launcher screen (Stages 1 & 2).
  */
 public class Arm64HostActivity extends Activity {
 
@@ -36,6 +37,7 @@ public class Arm64HostActivity extends Activity {
     private ScrollView logScroll;
     private Button btnImport;
     private Button btnRunTest;
+    private Button btnRunStage2;
 
     private String lastSelfTestOutput = "";
 
@@ -51,15 +53,46 @@ public class Arm64HostActivity extends Activity {
         logScroll = (ScrollView) findViewById(R.id.host_log_scroll);
         btnImport = (Button) findViewById(R.id.btn_host_import_apk);
         btnRunTest = (Button) findViewById(R.id.btn_host_run_test);
+        btnRunStage2 = (Button) findViewById(R.id.btn_host_run_stage2);
 
         File logDir = HostLogManager.getLogDir(this);
         NativeHostBridge.initSafe(logDir.getAbsolutePath());
 
-        HostLogManager.appendJavaLog(this, "Arm64HostActivity started. libblhost loaded="
+        extractBundledArm32Libs();
+
+        HostLogManager.appendJavaLog(this, "Arm64HostActivity (Stage 2) started. libblhost loaded="
                 + NativeHostBridge.isLoaded()
                 + (NativeHostBridge.isLoaded() ? "" : " err=" + NativeHostBridge.getLoadError()));
 
         refreshStatusAndConsole();
+    }
+
+    private File getBlArm32Dir() {
+        File dir = new File(getFilesDir(), "bl_arm32");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private void extractBundledArm32Libs() {
+        File outDir = getBlArm32Dir();
+        try {
+            String[] names = getAssets().list("bl_arm32");
+            if (names == null) return;
+            byte[] buf = new byte[32768];
+            for (String name : names) {
+                File dst = new File(outDir, name);
+                if (dst.isFile() && dst.length() > 0) continue;
+                try (InputStream is = getAssets().open("bl_arm32/" + name);
+                     OutputStream os = new FileOutputStream(dst)) {
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        os.write(buf, 0, n);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            HostLogManager.appendJavaLog(this, "extractBundledArm32Libs warn: " + e);
+        }
     }
 
     private void refreshStatusAndConsole() {
@@ -101,8 +134,8 @@ public class Arm64HostActivity extends Activity {
     }
 
     public void onRunSelfTestClick(View v) {
-        btnRunTest.setEnabled(false);
-        statusLine.setText("Выполняется самотест Dynarmic ARM32 JIT...");
+        setButtonsEnabled(false);
+        statusLine.setText("Выполняется самотест Этапа 1 (Dynarmic JIT)...");
         final String mcpeLibDir = McpeApkManager.hasImportedApk(this)
                 ? McpeApkManager.getImportedLibDir(this).getAbsolutePath()
                 : "";
@@ -111,17 +144,48 @@ public class Arm64HostActivity extends Activity {
             @Override
             public void run() {
                 final String result = NativeHostBridge.runSelfTestSafe(mcpeLibDir);
-                HostLogManager.appendJavaLog(Arm64HostActivity.this, "Self-test finished.");
+                HostLogManager.appendJavaLog(Arm64HostActivity.this, "Stage 1 self-test finished.");
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
                         lastSelfTestOutput = result;
-                        btnRunTest.setEnabled(true);
+                        setButtonsEnabled(true);
                         refreshStatusAndConsole();
                     }
                 });
             }
         }).start();
+    }
+
+    public void onRunStage2Click(View v) {
+        setButtonsEnabled(false);
+        statusLine.setText("Выполняется Этап 2: ELF32 загрузчик + FMOD + аудит MCPE...");
+        final String mcpeLibDir = McpeApkManager.hasImportedApk(this)
+                ? McpeApkManager.getImportedLibDir(this).getAbsolutePath()
+                : "";
+        final String blDir = getBlArm32Dir().getAbsolutePath();
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String result = NativeHostBridge.runStage2TestSafe(mcpeLibDir, blDir);
+                HostLogManager.appendJavaLog(Arm64HostActivity.this, "Stage 2 ELF+FMOD test finished.");
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        lastSelfTestOutput = result;
+                        setButtonsEnabled(true);
+                        refreshStatusAndConsole();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void setButtonsEnabled(boolean enabled) {
+        btnImport.setEnabled(enabled);
+        btnRunTest.setEnabled(enabled);
+        btnRunStage2.setEnabled(enabled);
     }
 
     public void onCopyLogClick(View v) {
@@ -146,7 +210,7 @@ public class Arm64HostActivity extends Activity {
         if (requestCode == REQUEST_PICK_MCPE_APK && resultCode == RESULT_OK
                 && data != null && data.getData() != null) {
             final Uri apkUri = data.getData();
-            btnImport.setEnabled(false);
+            setButtonsEnabled(false);
             statusLine.setText("Распаковка MCPE 1.1.5 APK... Подождите.");
             HostLogManager.appendJavaLog(this, "Importing APK from URI: " + apkUri);
 
@@ -160,9 +224,9 @@ public class Arm64HostActivity extends Activity {
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
-                                btnImport.setEnabled(true);
+                                setButtonsEnabled(true);
                                 Toast.makeText(Arm64HostActivity.this,
-                                        "MCPE " + ver + " импортирован! Нажми 'Тест ARM32 JIT'.",
+                                        "MCPE " + ver + " импортирован! Нажми 'Этап 2: ELF32 + FMOD'.",
                                         Toast.LENGTH_LONG).show();
                                 refreshStatusAndConsole();
                             }
@@ -172,7 +236,7 @@ public class Arm64HostActivity extends Activity {
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
-                                btnImport.setEnabled(true);
+                                setButtonsEnabled(true);
                                 Toast.makeText(Arm64HostActivity.this,
                                         "Ошибка импорта: " + e.getMessage(),
                                         Toast.LENGTH_LONG).show();
