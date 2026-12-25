@@ -34,6 +34,7 @@ public:
     // Wraps a 64-bit ART jobject into a 32-bit guest handle (0 for null).
     uint32_t WrapObject(JNIEnv* env64, jobject obj64);
     jobject UnwrapObject(uint32_t handle32) const;
+    void ReleaseObject(JNIEnv* env64, uint32_t handle32);
 
     // Diagnostic summaries for Stage 3 log output
     std::vector<std::string> FoundClasses() const;

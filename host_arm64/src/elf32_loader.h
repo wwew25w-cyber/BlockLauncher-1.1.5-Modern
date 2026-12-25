@@ -56,6 +56,13 @@ public:
     Elf32Module* FindModuleByName(const std::string& name);
     Elf32Module* FindModuleByHandle(uint32_t handle);
 
+    // Reverse lookup (used by dladdr / bl_dumpVtable).
+    bool FindSymbolByAddress(uint32_t addr,
+                             std::string* mod_name,
+                             uint32_t* mod_base,
+                             std::string* sym_name,
+                             uint32_t* sym_addr) const;
+
     const std::vector<std::unique_ptr<Elf32Module>>& Modules() const { return modules_; }
 
 private:
@@ -71,7 +78,7 @@ private:
     std::vector<std::unique_ptr<Elf32Module>> modules_;
     std::unordered_map<std::string, uint32_t> global_exports_;
     std::unordered_map<std::string, bool> global_export_is_strong_;
-    uint32_t next_handle_ = 0x1001u;
+    uint32_t next_soinfo_slot_ = 0;
 };
 
 }  // namespace blhost

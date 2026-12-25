@@ -34,6 +34,9 @@ public:
     // Joins or cleanly detaches remaining worker threads before VM teardown.
     void Shutdown();
 
+    // Invalidates Dynarmic JIT caches on all active worker threads after code patching (TinySubstrate).
+    void InvalidateAllWorkerCaches(uint32_t vaddr, size_t size);
+
 private:
     struct GuestMutex {
         std::mutex internal_mtx;

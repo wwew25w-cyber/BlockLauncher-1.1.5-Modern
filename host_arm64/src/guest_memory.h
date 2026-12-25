@@ -35,11 +35,13 @@ public:
     static constexpr uint32_t kBionicDataBase = 0x00210000u;
     static constexpr uint32_t kBionicDataSize = 0x00010000u;  // 64 KiB
     static constexpr uint32_t kStackChkGuardAddr = 0x00210000u;
+    static constexpr uint32_t kPageSizeAddr = 0x00210010u;       // Bionic unsigned int __page_size = 4096
     static constexpr uint32_t kSfArrayAddr = 0x00210100u;       // __sF[3], 84 bytes each
     static constexpr uint32_t kSfEntrySize = 84u;
     static constexpr uint32_t kCtypeTableAddr = 0x00210400u;    // _ctype_ ptr + table
     static constexpr uint32_t kTolowerTableAddr = 0x00210800u;  // _tolower_tab_ ptr + table
     static constexpr uint32_t kToupperTableAddr = 0x00210C00u;  // _toupper_tab_ ptr + table
+    static constexpr uint32_t kSoinfoBase = 0x00212000u;        // Guest Bionic soinfo structs (512B each)
 
     static constexpr uint32_t kJniRegionBase = 0x00220000u;
     static constexpr uint32_t kJniRegionSize = 0x00020000u;  // 128 KiB for JavaVM32 + JNIEnv32

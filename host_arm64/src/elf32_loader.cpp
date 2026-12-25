@@ -260,7 +260,8 @@ Elf32Module* Elf32Loader::LoadModule(const std::string& path, std::string* err_o
     }
 
     auto mod = std::make_unique<Elf32Module>();
-    mod->handle = next_handle_++;
+    uint32_t soinfo_addr = GuestMemory::kSoinfoBase + (next_soinfo_slot_++ * 0x200u);
+    mod->handle = soinfo_addr;
     mod->name = BaseName(path);
     mod->path = path;
     mod->base_addr = base_addr;
@@ -462,13 +463,79 @@ Elf32Module* Elf32Loader::LoadModule(const std::string& path, std::string* err_o
         }
     }
 
-    LogInfo("Loaded ELF32 %s at 0x%08x (bias=0x%08x, size=%u KiB, exports=%zu, relocs=%zu, unresolved=%zu)",
-            mod->name.c_str(), mod->base_addr, mod->load_bias, mod->image_size / 1024,
+    // Populate genuine 32-bit Bionic soinfo/soinfo2 struct at mod->handle for dobby_dlsym, dobby_elfsym, and bl_patch_got!
+    {
+        std::vector<uint8_t> zeros(0x200u, 0);
+        memory_.WriteBytes(soinfo_addr, zeros.data(), zeros.size());
+        std::string short_name = mod->name.substr(0, 127);
+        memory_.WriteBytes(soinfo_addr + 0x000u, short_name.c_str(), short_name.size() + 1);
+
+        uint32_t phdr_guest = load_bias + ehdr.e_phoff;
+        if (!memory_.IsMapped(phdr_guest) && !phdrs.empty()) {
+            size_t ph_bytes = phdrs.size() * sizeof(Elf32_Phdr);
+            phdr_guest = memory_.GuestMalloc(ph_bytes, 4);
+            if (phdr_guest) {
+                memory_.WriteBytes(phdr_guest, phdrs.data(), ph_bytes);
+            }
+        }
+        uint32_t nbucket = hash_addr ? memory_.Read32(hash_addr + 0) : 0;
+        uint32_t nchain = hash_addr ? memory_.Read32(hash_addr + 4) : 0;
+        uint32_t bucket_addr = hash_addr ? (hash_addr + 8u) : 0;
+        uint32_t chain_addr = hash_addr ? (hash_addr + 8u + nbucket * 4u) : 0;
+
+        memory_.Write32(soinfo_addr + 0x080u, phdr_guest);
+        memory_.Write32(soinfo_addr + 0x084u, ehdr.e_phnum);
+        memory_.Write32(soinfo_addr + 0x088u, ehdr.e_entry ? (load_bias + ehdr.e_entry) : 0u);
+        memory_.Write32(soinfo_addr + 0x08Cu, load_bias);  // base (used by dobby_dlsym & bl_patch_got)
+        memory_.Write32(soinfo_addr + 0x090u, span);
+        memory_.Write32(soinfo_addr + 0x098u, has_dyn ? (load_bias + dyn_phdr.p_vaddr) : 0u);
+        memory_.Write32(soinfo_addr + 0x0A8u, 1u);  // FLAG_LINKED
+        memory_.Write32(soinfo_addr + 0x0ACu, strtab_addr);
+        memory_.Write32(soinfo_addr + 0x0B0u, symtab_addr);
+        memory_.Write32(soinfo_addr + 0x0B4u, nbucket);
+        memory_.Write32(soinfo_addr + 0x0B8u, nchain);
+        memory_.Write32(soinfo_addr + 0x0BCu, bucket_addr);
+        memory_.Write32(soinfo_addr + 0x0C0u, chain_addr);
+        memory_.Write32(soinfo_addr + 0x0C8u, jmprel_addr);
+        memory_.Write32(soinfo_addr + 0x0CCu, jmprel_sz / 8u);
+        memory_.Write32(soinfo_addr + 0x0D0u, rel_addr);
+        memory_.Write32(soinfo_addr + 0x0D4u, rel_sz / 8u);
+    }
+
+    LogInfo("Loaded ELF32 %s at 0x%08x (soinfo=0x%08x, bias=0x%08x, size=%u KiB, exports=%zu, relocs=%zu, unresolved=%zu)",
+            mod->name.c_str(), mod->base_addr, mod->handle, mod->load_bias, mod->image_size / 1024,
             mod->exports.size(), mod->reloc_total, mod->unresolved_symbols.size());
 
     Elf32Module* ptr = mod.get();
     modules_.push_back(std::move(mod));
     return ptr;
+}
+
+bool Elf32Loader::FindSymbolByAddress(uint32_t addr,
+                                      std::string* mod_name,
+                                      uint32_t* mod_base,
+                                      std::string* sym_name,
+                                      uint32_t* sym_addr) const {
+    uint32_t clean = addr & ~1u;
+    for (const auto& m : modules_) {
+        if (clean >= m->base_addr && clean < m->base_addr + m->image_size) {
+            if (mod_name) *mod_name = m->name;
+            if (mod_base) *mod_base = m->base_addr;
+            uint32_t best_addr = 0;
+            std::string best_name;
+            for (const auto& kv : m->exports) {
+                uint32_t s = kv.second & ~1u;
+                if (s <= clean && s >= best_addr) {
+                    best_addr = s;
+                    best_name = kv.first;
+                }
+            }
+            if (sym_name) *sym_name = best_name;
+            if (sym_addr) *sym_addr = best_addr;
+            return true;
+        }
+    }
+    return false;
 }
 
 bool Elf32Loader::RunConstructors(Elf32Module& mod, GuestCpu& cpu, std::string* err_out) {

@@ -72,7 +72,12 @@ public final class NativeHostBridge {
         }
     }
 
-    public static String bootMcpeRuntimeSafe(android.app.Activity activity, String mcpeLibDir, String mcpeApkPath) {
+    public static String bootMcpeRuntimeSafe(android.app.Activity activity,
+                                             String mcpeLibDir,
+                                             String mcpeApkPath,
+                                             String mcpeSoOverride,
+                                             String blLibDir,
+                                             boolean enableBlMods) {
         if (!loaded) {
             return "ERROR: libblhost.so failed to load: " + loadError;
         }
@@ -80,9 +85,21 @@ public final class NativeHostBridge {
             return nativeBootMcpeRuntime(
                     activity,
                     mcpeLibDir != null ? mcpeLibDir : "",
-                    mcpeApkPath != null ? mcpeApkPath : "");
+                    mcpeApkPath != null ? mcpeApkPath : "",
+                    mcpeSoOverride != null ? mcpeSoOverride : "",
+                    blLibDir != null ? blLibDir : "",
+                    enableBlMods);
         } catch (Throwable t) {
             return "ERROR booting MCPE runtime: " + t;
+        }
+    }
+
+    public static boolean isBlLoadedSafe() {
+        if (!loaded) return false;
+        try {
+            return nativeIsBlLoaded();
+        } catch (Throwable t) {
+            return false;
         }
     }
 
@@ -99,6 +116,12 @@ public final class NativeHostBridge {
     private static native String nativeRunSelfTest(String mcpeLibDir);
     private static native String nativeRunStage2Test(String mcpeLibDir, String blArm32Dir);
     private static native String nativeRunStage3Test(String mcpeLibDir);
-    private static native String nativeBootMcpeRuntime(android.app.Activity activity, String mcpeLibDir, String mcpeApkPath);
+    private static native String nativeBootMcpeRuntime(android.app.Activity activity,
+                                                       String mcpeLibDir,
+                                                       String mcpeApkPath,
+                                                       String mcpeSoOverride,
+                                                       String blLibDir,
+                                                       boolean enableBlMods);
+    private static native boolean nativeIsBlLoaded();
     private static native String nativeGetLogSnapshot();
 }

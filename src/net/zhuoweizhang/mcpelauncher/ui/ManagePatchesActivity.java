@@ -75,7 +75,7 @@ public class ManagePatchesActivity extends ListActivity implements View.OnClickL
 		});
 		importButton = (ImageButton) findViewById(R.id.manage_patches_import_button);
 		importButton.setOnClickListener(this);
-		prePatchConfigure = getIntent().getBooleanExtra("prePatchConfigure", true);
+		prePatchConfigure = getIntent().getBooleanExtra("prePatchConfigure", true) || android.os.Process.is64Bit();
 		PatchUtils.minecraftVersion = MinecraftVersion.get(this);
 	}
 
@@ -98,11 +98,16 @@ public class ManagePatchesActivity extends ListActivity implements View.OnClickL
 	}
 
 	public void importPatch() {
-		Intent target = FileUtils.createGetContentIntent();
-		target.setType("application/x-ptpatch");
-		target.setClass(this, FileChooserActivity.class);
-		target.putExtra(FileUtils.EXTRA_SORT_METHOD, FileUtils.SORT_LAST_MODIFIED);
-		startActivityForResult(target, REQUEST_IMPORT_PATCH);
+		Intent target = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+		target.addCategory(Intent.CATEGORY_OPENABLE);
+		target.setType("*/*");
+		try {
+			startActivityForResult(target, REQUEST_IMPORT_PATCH);
+		} catch (Exception e) {
+			Intent fallback = FileUtils.createGetContentIntent();
+			fallback.setType("*/*");
+			startActivityForResult(fallback, REQUEST_IMPORT_PATCH);
+		}
 	}
 
 	/**
@@ -119,12 +124,11 @@ public class ManagePatchesActivity extends ListActivity implements View.OnClickL
 	protected void onActivityResult(int requestCode, int resultCode, Intent data) {
 		switch (requestCode) {
 		case REQUEST_IMPORT_PATCH:
-			if (resultCode == RESULT_OK) {
+			if (resultCode == RESULT_OK && data != null && data.getData() != null) {
 				final Uri uri = data.getData();
-				File file = FileUtils.getFile(uri);
 				try {
-					File to = new File(getDir(PT_PATCHES_DIR, 0), file.getName());
-					PatchUtils.copy(file, to);
+					File to = net.zhuoweizhang.mcpelauncher.McpeApkManager.copySafUriToDir(
+							this, uri, getDir(PT_PATCHES_DIR, 0), ".ptpatch");
 					PatchManager.getPatchManager(this).setEnabled(to, false);
 					if (Utils.hasTooManyPatches()) {
 						Toast.makeText(this, R.string.manage_patches_too_many, Toast.LENGTH_SHORT)

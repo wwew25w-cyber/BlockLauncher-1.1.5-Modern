@@ -772,10 +772,14 @@ public class ScriptManager {
 		// set up hooks
 		int versionCode = 0;
 		try {
-			versionCode = cxt.getPackageManager().getPackageInfo("com.mojang.minecraftpe", 0).versionCode;
-		} catch (PackageManager.NameNotFoundException e) {
-			// impossible, as if the package isn't installed, the app would've
-			// quit before loading scripts
+			if (McpeApkManager.hasImportedApk(cxt)) {
+				android.content.pm.PackageInfo info = McpeApkManager.getImportedPackageInfo(cxt);
+				if (info != null) versionCode = info.versionCode;
+			} else {
+				versionCode = cxt.getPackageManager().getPackageInfo("com.mojang.minecraftpe", 0).versionCode;
+			}
+		} catch (Throwable e) {
+			// ignore
 		}
 		if (MinecraftVersion.isAmazon()) {
 			versionCode = 0xaaaa;

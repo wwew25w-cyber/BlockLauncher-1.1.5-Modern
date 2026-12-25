@@ -88,6 +88,11 @@ public:
     static void SetGlobalSigIllHandler(uint32_t handler_addr);
     static uint32_t GetGlobalSigIllHandler();
 
+    // Global JIT cache-flush callback invoked on ARM __ARM_NR_cacheflush (svc #0, r7=0xf0002) and mprotect
+    using CacheFlushCallback = std::function<void(uint32_t vaddr, size_t size)>;
+    static void SetGlobalCacheFlushCallback(CacheFlushCallback cb);
+    static void NotifyGlobalCacheFlush(uint32_t vaddr, size_t size);
+
 private:
     class AndroidCp15;
     class Callbacks;

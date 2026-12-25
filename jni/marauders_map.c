@@ -52,6 +52,7 @@ int marauder_remap_text(uintptr_t originalBegin, size_t length, const char* shar
 }
 
 void* bl_marauder_translation_function(void* input) {
+	if (!input) return input;
 	uint32_t* ptr = (uint32_t*)(((uintptr_t) input) & ~1);
 	if (ptr[0] == 0xe28fc610) {
 		__android_log_print(ANDROID_LOG_ERROR, "BlockLauncher", "Trying to edit %p which is a plt entry!", ptr);

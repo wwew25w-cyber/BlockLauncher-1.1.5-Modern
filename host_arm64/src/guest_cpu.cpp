@@ -231,6 +231,20 @@ public:
             slot_.jit->SetCpsr(cpsr);
             return;
         }
+        if (swi == 0) {
+            auto& regs = slot_.jit->Regs();
+            uint32_t nr = regs[7];
+            if (nr == 0x000f0002u) {
+                // __ARM_NR_cacheflush(begin=r0, end=r1, flags=r2) — used by TinySubstrate __clear_cache
+                uint32_t begin = regs[0];
+                uint32_t end = regs[1];
+                size_t len = (end > begin) ? static_cast<size_t>(end - begin) : 0x1000u;
+                cpu_.InvalidateCacheRange(begin, len);
+                GuestCpu::NotifyGlobalCacheFlush(begin, len);
+                regs[0] = 0;
+                return;
+            }
+        }
         uint64_t cnt = cpu_.total_svc_calls_.fetch_add(1, std::memory_order_relaxed) + 1;
         cpu_.last_svc_swi_.store(swi, std::memory_order_relaxed);
         cpu_.last_svc_pc_.store(slot_.jit->Regs()[15], std::memory_order_relaxed);
@@ -491,6 +505,27 @@ void GuestCpu::HaltReturn() {
     returned_cleanly_ = true;
     if (active_slot_ && active_slot_->jit) {
         active_slot_->jit->HaltExecution();
+    }
+}
+
+namespace {
+std::mutex g_cache_flush_mtx;
+GuestCpu::CacheFlushCallback g_cache_flush_cb;
+}  // namespace
+
+void GuestCpu::SetGlobalCacheFlushCallback(CacheFlushCallback cb) {
+    std::lock_guard<std::mutex> lk(g_cache_flush_mtx);
+    g_cache_flush_cb = std::move(cb);
+}
+
+void GuestCpu::NotifyGlobalCacheFlush(uint32_t vaddr, size_t size) {
+    CacheFlushCallback cb;
+    {
+        std::lock_guard<std::mutex> lk(g_cache_flush_mtx);
+        cb = g_cache_flush_cb;
+    }
+    if (cb) {
+        cb(vaddr, size);
     }
 }
 

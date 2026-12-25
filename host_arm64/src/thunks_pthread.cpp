@@ -51,6 +51,15 @@ void PthreadManager::Shutdown() {
     }
 }
 
+void PthreadManager::InvalidateAllWorkerCaches(uint32_t vaddr, size_t size) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    for (auto& kv : threads_) {
+        if (kv.second && kv.second->cpu) {
+            kv.second->cpu->InvalidateCacheRange(vaddr, size);
+        }
+    }
+}
+
 PthreadManager::GuestMutex* PthreadManager::GetOrCreateMutex(uint32_t guest_addr, bool force_init, bool recursive) {
     std::lock_guard<std::mutex> lock(state_mutex_);
     auto it = mutexes_.find(guest_addr);

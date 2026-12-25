@@ -189,12 +189,16 @@ public class ManageScriptsActivity extends ListActivity implements View.OnClickL
 	}
 
 	public void importPatchFromFile() {
-		Intent target = FileUtils.createGetContentIntent();
-		target.setType("application/javascript");
-		target.setClass(this, FileChooserActivity.class);
-		target.putExtra(FileUtils.EXTRA_MIME_TYPES, ALL_SCRIPT_MIMETYPES);
-		target.putExtra(FileUtils.EXTRA_SORT_METHOD, FileUtils.SORT_LAST_MODIFIED);
-		startActivityForResult(target, REQUEST_IMPORT_PATCH);
+		Intent target = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+		target.addCategory(Intent.CATEGORY_OPENABLE);
+		target.setType("*/*");
+		try {
+			startActivityForResult(target, REQUEST_IMPORT_PATCH);
+		} catch (Exception e) {
+			Intent fallback = FileUtils.createGetContentIntent();
+			fallback.setType("*/*");
+			startActivityForResult(fallback, REQUEST_IMPORT_PATCH);
+		}
 	}
 
 	/** gets the maximum number of patches this application can patch. A negative value indicates unlimited amount. */
@@ -209,27 +213,32 @@ public class ManageScriptsActivity extends ListActivity implements View.OnClickL
 	@Override
 	protected void onActivityResult(int requestCode, int resultCode, Intent data) {
 		switch (requestCode) {
-			case REQUEST_IMPORT_PATCH:  
-				if (resultCode == RESULT_OK) {  
+			case REQUEST_IMPORT_PATCH:
+				if (resultCode == RESULT_OK && data != null && data.getData() != null) {
 					final Uri uri = data.getData();
-					File file = FileUtils.getFile(uri);
 					File to = null;
 					try {
-						if (CoffeeScriptCompiler.isCoffeeScript(file)) {
-							to = new File(getDir(SCRIPTS_DIR, 0), CoffeeScriptCompiler.outputName(file.getName()));
-							CoffeeScriptCompiler.compileFile(file, to);
-						} else {
-							to = new File(getDir(SCRIPTS_DIR, 0), file.getName());
-							PatchUtils.copy(file, to);
-							ScriptManager.setOriginalLocation(file, to);
+						File scriptsDir = getDir(SCRIPTS_DIR, 0);
+						to = net.zhuoweizhang.mcpelauncher.McpeApkManager.copySafUriToDir(
+								this, uri, scriptsDir, ".js");
+						if (CoffeeScriptCompiler.isCoffeeScript(to)) {
+							File compiled = new File(scriptsDir, CoffeeScriptCompiler.outputName(to.getName()));
+							CoffeeScriptCompiler.compileFile(to, compiled);
+							to.delete();
+							to = compiled;
 						}
-						ScriptManager.setEnabled(to, false);
-						int maxPatchCount = getMaxPatchCount();
-						if (Utils.hasTooManyScripts()) {
-							Toast.makeText(this, R.string.script_import_too_many, Toast.LENGTH_SHORT).show();
+						if (ScriptManager.scriptingInitialized) {
+							ScriptManager.setEnabled(to, false);
+							if (Utils.hasTooManyScripts()) {
+								Toast.makeText(this, R.string.script_import_too_many, Toast.LENGTH_SHORT).show();
+							} else {
+								ScriptManager.setEnabled(to, true);
+								afterPatchToggle(new ContentListItem(to, true));
+							}
 						} else {
-							ScriptManager.setEnabled(to, true);
+							ScriptManager.setEnabledWithoutLoad(to, true);
 							afterPatchToggle(new ContentListItem(to, true));
+							Toast.makeText(this, "Скрипт импортирован и включён: " + to.getName(), Toast.LENGTH_SHORT).show();
 						}
 						setPatchListModified();
 						findScripts();
@@ -343,7 +352,11 @@ public class ManageScriptsActivity extends ListActivity implements View.OnClickL
 			return;
 		}
 		try {
-			ScriptManager.setEnabled(patch.file, !patch.enabled);
+			if (ScriptManager.scriptingInitialized) {
+				ScriptManager.setEnabled(patch.file, !patch.enabled);
+			} else {
+				ScriptManager.setEnabledWithoutLoad(patch.file, !patch.enabled);
+			}
 		} catch (Exception e) {
 			e.printStackTrace();
 			if (!checkModPkgTextureError(e, patch.file)) {
@@ -364,7 +377,11 @@ public class ManageScriptsActivity extends ListActivity implements View.OnClickL
 	public void deletePatch(ContentListItem patch) throws Exception {
 		patch.enabled = false;
 		try {
-			ScriptManager.setEnabled(patch.file, false);
+			if (ScriptManager.scriptingInitialized) {
+				ScriptManager.setEnabled(patch.file, false);
+			} else {
+				ScriptManager.setEnabledWithoutLoad(patch.file, false);
+			}
 		} catch (Exception e) {e.printStackTrace();}
 		setPatchListModified();
 		patch.file.delete();

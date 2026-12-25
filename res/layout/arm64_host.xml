@@ -10,11 +10,11 @@
         android:id="@+id/host_title"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="BlockLauncher 1.1.5 — ARM64 Host (Этап 4)"
+        android:text="BlockLauncher 1.1.5 Modern (ARM64)"
         android:textColor="#FFFFFF"
-        android:textSize="19sp"
+        android:textSize="20sp"
         android:textStyle="bold"
-        android:paddingBottom="6dp" />
+        android:paddingBottom="4dp" />
 
     <TextView
         android:id="@+id/host_status_line"
@@ -29,13 +29,53 @@
         android:id="@+id/btn_host_launch_mcpe"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginBottom="8dp"
+        android:layout_marginBottom="4dp"
         android:backgroundTint="#2EA043"
         android:textColor="#FFFFFF"
-        android:text="Этап 4: Запустить Minecraft PE 1.1.5"
+        android:text="Запустить BlockLauncher (MCPE 1.1.5)"
         android:textSize="15sp"
         android:textStyle="bold"
         android:onClick="onLaunchMcpeClick" />
+
+    <CheckBox
+        android:id="@+id/chk_host_safe_mode"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="8dp"
+        android:text="Безопасный режим (без скриптов ModPE и патчей .ptpatch)"
+        android:textColor="#C9D1D9"
+        android:textSize="12sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingBottom="6dp">
+
+        <Button
+            android:id="@+id/btn_host_manage_scripts"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:backgroundTint="#1F6FEB"
+            android:textColor="#FFFFFF"
+            android:text="Скрипты ModPE (.js)"
+            android:textSize="12sp"
+            android:onClick="onManageScriptsClick" />
+
+        <Button
+            android:id="@+id/btn_host_manage_patches"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginLeft="8dp"
+            android:backgroundTint="#8957E5"
+            android:textColor="#FFFFFF"
+            android:text="Патчи (.ptpatch)"
+            android:textSize="12sp"
+            android:onClick="onManagePatchesClick" />
+
+    </LinearLayout>
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -53,35 +93,16 @@
             android:onClick="onImportApkClick" />
 
         <Button
-            android:id="@+id/btn_host_run_test"
+            android:id="@+id/btn_host_install_demo_script"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:layout_marginLeft="6dp"
-            android:text="Этап 1: JIT"
+            android:layout_marginLeft="8dp"
+            android:text="+ Тест-скрипт ModPE"
             android:textSize="12sp"
-            android:onClick="onRunSelfTestClick" />
-
-        <Button
-            android:id="@+id/btn_host_run_stage2"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:layout_marginLeft="6dp"
-            android:text="Этап 2: FMOD"
-            android:textSize="12sp"
-            android:onClick="onRunStage2Click" />
+            android:onClick="onInstallDemoScriptClick" />
 
     </LinearLayout>
-
-    <Button
-        android:id="@+id/btn_host_run_stage3"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginBottom="6dp"
-        android:text="Этап 3: Init (2046) + JNI_OnLoad MCPE"
-        android:textSize="13sp"
-        android:onClick="onRunStage3Click" />
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -113,7 +134,7 @@
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Консоль диагностики и крэш-логов:"
+        android:text="Логи BlockLauncher и диагностика:"
         android:textColor="#8B949E"
         android:textSize="12sp"
         android:paddingBottom="4dp" />

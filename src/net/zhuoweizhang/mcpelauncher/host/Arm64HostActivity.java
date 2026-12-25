@@ -12,21 +12,25 @@ import android.os.Bundle;
 import android.os.Process;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.CompoundButton;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import net.zhuoweizhang.mcpelauncher.McpeApkManager;
 import net.zhuoweizhang.mcpelauncher.R;
+import net.zhuoweizhang.mcpelauncher.ScriptManager;
 import net.zhuoweizhang.mcpelauncher.Utils;
+import net.zhuoweizhang.mcpelauncher.ui.ManagePatchesActivity;
+import net.zhuoweizhang.mcpelauncher.ui.ManageScriptsActivity;
 
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
+import java.util.Set;
 
 /**
- * ARM64 Host diagnostic & launcher screen (Stages 1 & 2).
+ * BlockLauncher 1.1.5 Modern (ARM64 Host) main dashboard & diagnostics screen.
  */
 public class Arm64HostActivity extends Activity {
 
@@ -35,36 +39,48 @@ public class Arm64HostActivity extends Activity {
     private TextView statusLine;
     private TextView logConsole;
     private ScrollView logScroll;
-    private Button btnImport;
-    private Button btnRunTest;
-    private Button btnRunStage2;
-    private Button btnRunStage3;
+    private CheckBox chkSafeMode;
     private Button btnLaunchMcpe;
-
-    private String lastSelfTestOutput = "";
+    private Button btnManageScripts;
+    private Button btnManagePatches;
+    private Button btnImport;
+    private Button btnInstallDemo;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Utils.setContext(getApplicationContext());
+        ScriptManager.androidContext = getApplicationContext();
+        ScriptManager.loadEnabledScriptsNames(getApplicationContext());
         HostLogManager.installUncaughtExceptionHandler(this);
 
         setContentView(R.layout.arm64_host);
         statusLine = (TextView) findViewById(R.id.host_status_line);
         logConsole = (TextView) findViewById(R.id.host_log_console);
         logScroll = (ScrollView) findViewById(R.id.host_log_scroll);
-        btnImport = (Button) findViewById(R.id.btn_host_import_apk);
-        btnRunTest = (Button) findViewById(R.id.btn_host_run_test);
-        btnRunStage2 = (Button) findViewById(R.id.btn_host_run_stage2);
-        btnRunStage3 = (Button) findViewById(R.id.btn_host_run_stage3);
+        chkSafeMode = (CheckBox) findViewById(R.id.chk_host_safe_mode);
         btnLaunchMcpe = (Button) findViewById(R.id.btn_host_launch_mcpe);
+        btnManageScripts = (Button) findViewById(R.id.btn_host_manage_scripts);
+        btnManagePatches = (Button) findViewById(R.id.btn_host_manage_patches);
+        btnImport = (Button) findViewById(R.id.btn_host_import_apk);
+        btnInstallDemo = (Button) findViewById(R.id.btn_host_install_demo_script);
 
         File logDir = HostLogManager.getLogDir(this);
         NativeHostBridge.initSafe(logDir.getAbsolutePath());
 
-        extractBundledArm32Libs();
+        McpeApkManager.ensureBlArm32Extracted(this);
 
-        HostLogManager.appendJavaLog(this, "Arm64HostActivity (Stage 4) started. libblhost loaded="
+        boolean safeMode = Utils.getPrefs(0).getBoolean("zz_safe_mode", false);
+        chkSafeMode.setChecked(safeMode);
+        chkSafeMode.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+            @Override
+            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
+                Utils.getPrefs(0).edit().putBoolean("zz_safe_mode", isChecked).apply();
+                refreshStatusAndConsole();
+            }
+        });
+
+        HostLogManager.appendJavaLog(this, "Arm64HostActivity (Stage 5) started. libblhost loaded="
                 + NativeHostBridge.isLoaded()
                 + (NativeHostBridge.isLoaded() ? "" : " err=" + NativeHostBridge.getLoadError()));
 
@@ -74,35 +90,10 @@ public class Arm64HostActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        refreshStatusAndConsole();
-    }
-
-    private File getBlArm32Dir() {
-        File dir = new File(getFilesDir(), "bl_arm32");
-        if (!dir.exists()) dir.mkdirs();
-        return dir;
-    }
-
-    private void extractBundledArm32Libs() {
-        File outDir = getBlArm32Dir();
-        try {
-            String[] names = getAssets().list("bl_arm32");
-            if (names == null) return;
-            byte[] buf = new byte[32768];
-            for (String name : names) {
-                File dst = new File(outDir, name);
-                if (dst.isFile() && dst.length() > 0) continue;
-                try (InputStream is = getAssets().open("bl_arm32/" + name);
-                     OutputStream os = new FileOutputStream(dst)) {
-                    int n;
-                    while ((n = is.read(buf)) != -1) {
-                        os.write(buf, 0, n);
-                    }
-                }
-            }
-        } catch (Exception e) {
-            HostLogManager.appendJavaLog(this, "extractBundledArm32Libs warn: " + e);
+        if (chkSafeMode != null) {
+            chkSafeMode.setChecked(Utils.getPrefs(0).getBoolean("zz_safe_mode", false));
         }
+        refreshStatusAndConsole();
     }
 
     private void refreshStatusAndConsole() {
@@ -116,11 +107,20 @@ public class Arm64HostActivity extends Activity {
             apkStatus = "MCPE APK: не выбран";
         }
 
-        String hostStatus = NativeHostBridge.isLoaded() ? "libblhost: OK (64-bit)" : "libblhost: ОШИБКА";
-        statusLine.setText(Build.MODEL + " | " + (Process.is64Bit() ? "arm64" : "arm32")
-                + " | " + hostStatus + "\n" + apkStatus);
+        Set<String> scripts = Utils.getEnabledScripts();
+        Set<String> patches = Utils.getEnabledPatches();
+        int scriptCount = scripts != null ? scripts.size() : 0;
+        int patchCount = patches != null ? patches.size() : 0;
+        boolean safeMode = Utils.getPrefs(0).getBoolean("zz_safe_mode", false);
 
-        String report = HostLogManager.buildFullReport(this, lastSelfTestOutput);
+        String hostStatus = NativeHostBridge.isLoaded() ? "libblhost: OK (arm64)" : "libblhost: ОШИБКА";
+        statusLine.setText(Build.MODEL + " | " + (Process.is64Bit() ? "arm64" : "arm32")
+                + " | " + hostStatus
+                + "\n" + apkStatus
+                + " | Скрипты: " + scriptCount + " | Патчи: " + patchCount
+                + (safeMode ? " [SAFE MODE]" : ""));
+
+        String report = HostLogManager.buildFullReport(this, "");
         logConsole.setText(report);
         logScroll.post(new Runnable() {
             @Override
@@ -140,16 +140,26 @@ public class Arm64HostActivity extends Activity {
             return;
         }
         setButtonsEnabled(false);
-        statusLine.setText("Загрузка движка MCPE 1.1.5 (~2.5 сек)...");
+        final boolean safeMode = Utils.getPrefs(0).getBoolean("zz_safe_mode", false);
+        statusLine.setText(safeMode
+                ? "Запуск MCPE 1.1.5 (Безопасный режим)..."
+                : "Загрузка BlockLauncher + MCPE 1.1.5 (~3 сек)...");
         final String mcpeLibDir = McpeApkManager.getImportedLibDir(this).getAbsolutePath();
         final String mcpeApkPath = McpeApkManager.getImportedApkFile(this).getAbsolutePath();
-        HostLogManager.appendJavaLog(this, "User tapped Stage 4: Pre-booting McpeRuntime on background thread...");
+        HostLogManager.appendJavaLog(this, "User tapped Launch BlockLauncher (safeMode=" + safeMode + ")...");
 
         new Thread(new Runnable() {
             @Override
             public void run() {
+                File blDir = McpeApkManager.ensureBlArm32Extracted(Arm64HostActivity.this);
+                String patchedSo = McpeApkManager.preparePatchedLibMinecraft(Arm64HostActivity.this, safeMode);
                 final String bootRes = NativeHostBridge.bootMcpeRuntimeSafe(
-                        Arm64HostActivity.this, mcpeLibDir, mcpeApkPath);
+                        Arm64HostActivity.this,
+                        mcpeLibDir,
+                        mcpeApkPath,
+                        patchedSo,
+                        blDir.getAbsolutePath(),
+                        !safeMode);
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
@@ -163,7 +173,8 @@ public class Arm64HostActivity extends Activity {
                             return;
                         }
                         HostLogManager.appendJavaLog(Arm64HostActivity.this,
-                                "Background boot OK! Starting LauncherActivity...");
+                                "Background boot OK (blLoaded=" + NativeHostBridge.isBlLoadedSafe()
+                                        + ")! Starting LauncherActivity...");
                         Intent intent = new Intent(Arm64HostActivity.this,
                                 net.zhuoweizhang.mcpelauncher.ui.LauncherActivity.class);
                         startActivity(intent);
@@ -171,6 +182,53 @@ public class Arm64HostActivity extends Activity {
                 });
             }
         }).start();
+    }
+
+    public void onManageScriptsClick(View v) {
+        Intent intent = new Intent(this, ManageScriptsActivity.class);
+        startActivity(intent);
+    }
+
+    public void onManagePatchesClick(View v) {
+        Intent intent = new Intent(this, ManagePatchesActivity.class);
+        intent.putExtra("prePatchConfigure", true);
+        startActivity(intent);
+    }
+
+    public void onInstallDemoScriptClick(View v) {
+        try {
+            File scriptsDir = getDir(ScriptManager.SCRIPTS_DIR, 0);
+            if (!scriptsDir.exists()) scriptsDir.mkdirs();
+            File demo = new File(scriptsDir, "bl_arm64_test.js");
+            String js = "// BlockLauncher 1.1.5 ARM64 Test Script\n"
+                    + "function newLevel() {\n"
+                    + "    clientMessage(\"\\u00a7a[BlockLauncher ARM64] ModPE JS работает!\");\n"
+                    + "    clientMessage(\"\\u00a7eТапни по блоку или напиши /sword в чате\");\n"
+                    + "}\n"
+                    + "function useItem(x, y, z, itemId, blockId, side) {\n"
+                    + "    ModPE.showTipMessage(\"\\u00a7bБлок ID=\" + blockId + \" (\" + x + \",\" + y + \",\" + z + \")\");\n"
+                    + "}\n"
+                    + "function procCmd(cmd) {\n"
+                    + "    if (cmd == \"sword\") {\n"
+                    + "        Player.addItemInventory(276, 1, 0);\n"
+                    + "        clientMessage(\"\\u00a7aВыдан алмазный меч (ID 276)!\");\n"
+                    + "    }\n"
+                    + "}\n";
+            try (FileOutputStream fos = new FileOutputStream(demo)) {
+                fos.write(js.getBytes("UTF-8"));
+            }
+            if (ScriptManager.scriptingInitialized) {
+                ScriptManager.setEnabled(demo, true);
+            } else {
+                ScriptManager.setEnabledWithoutLoad(demo, true);
+            }
+            HostLogManager.appendJavaLog(this, "Installed & enabled demo ModPE script: " + demo.getAbsolutePath());
+            Toast.makeText(this, "Тест-скрипт bl_arm64_test.js добавлен и включён!", Toast.LENGTH_LONG).show();
+            refreshStatusAndConsole();
+        } catch (Throwable t) {
+            HostLogManager.appendJavaLog(this, "Install demo script ERROR: " + t);
+            Toast.makeText(this, "Ошибка создания тест-скрипта: " + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     public void onImportApkClick(View v) {
@@ -186,139 +244,54 @@ public class Arm64HostActivity extends Activity {
         }
     }
 
-    public void onRunSelfTestClick(View v) {
-        setButtonsEnabled(false);
-        statusLine.setText("Выполняется самотест Этапа 1 (Dynarmic JIT)...");
-        final String mcpeLibDir = McpeApkManager.hasImportedApk(this)
-                ? McpeApkManager.getImportedLibDir(this).getAbsolutePath()
-                : "";
-
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                final String result = NativeHostBridge.runSelfTestSafe(mcpeLibDir);
-                HostLogManager.appendJavaLog(Arm64HostActivity.this, "Stage 1 self-test finished.");
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        lastSelfTestOutput = result;
-                        setButtonsEnabled(true);
-                        refreshStatusAndConsole();
-                    }
-                });
-            }
-        }).start();
-    }
-
-    public void onRunStage2Click(View v) {
-        setButtonsEnabled(false);
-        statusLine.setText("Выполняется Этап 2: ELF32 загрузчик + FMOD + аудит MCPE...");
-        final String mcpeLibDir = McpeApkManager.hasImportedApk(this)
-                ? McpeApkManager.getImportedLibDir(this).getAbsolutePath()
-                : "";
-        final String blDir = getBlArm32Dir().getAbsolutePath();
-
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                final String result = NativeHostBridge.runStage2TestSafe(mcpeLibDir, blDir);
-                HostLogManager.appendJavaLog(Arm64HostActivity.this, "Stage 2 ELF+FMOD test finished.");
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        lastSelfTestOutput = result;
-                        setButtonsEnabled(true);
-                        refreshStatusAndConsole();
-                    }
-                });
-            }
-        }).start();
-    }
-
-    public void onRunStage3Click(View v) {
-        setButtonsEnabled(false);
-        statusLine.setText("Выполняется Этап 3: 2046 конструкторов + JNI_OnLoad MCPE 1.1.5...");
-        final String mcpeLibDir = McpeApkManager.hasImportedApk(this)
-                ? McpeApkManager.getImportedLibDir(this).getAbsolutePath()
-                : "";
-
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                final String result = NativeHostBridge.runStage3TestSafe(mcpeLibDir);
-                HostLogManager.appendJavaLog(Arm64HostActivity.this, "Stage 3 MCPE Init+JNI test finished.");
-                runOnUiThread(new Runnable() {
-                    @Override
-                    public void run() {
-                        lastSelfTestOutput = result;
-                        setButtonsEnabled(true);
-                        refreshStatusAndConsole();
-                    }
-                });
-            }
-        }).start();
-    }
-
-    private void setButtonsEnabled(boolean enabled) {
-        btnImport.setEnabled(enabled);
-        btnRunTest.setEnabled(enabled);
-        btnRunStage2.setEnabled(enabled);
-        btnRunStage3.setEnabled(enabled);
-        if (btnLaunchMcpe != null) btnLaunchMcpe.setEnabled(enabled);
-    }
-
     public void onCopyLogClick(View v) {
-        String full = HostLogManager.buildFullReport(this, lastSelfTestOutput);
+        String text = HostLogManager.buildFullReport(this, "");
         ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("BlockLauncher ARM64 Host Log", full));
-            Toast.makeText(this, "Лог скопирован! Вставь его в чат.", Toast.LENGTH_SHORT).show();
+            cm.setPrimaryClip(ClipData.newPlainText("BlockLauncher ARM64 Log", text));
+            Toast.makeText(this, "Полный лог скопирован в буфер обмена!", Toast.LENGTH_SHORT).show();
         }
     }
 
     public void onClearLogClick(View v) {
         HostLogManager.clearLogs(this);
-        lastSelfTestOutput = "";
         HostLogManager.appendJavaLog(this, "Logs cleared.");
         refreshStatusAndConsole();
+        Toast.makeText(this, "Логи очищены.", Toast.LENGTH_SHORT).show();
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQUEST_PICK_MCPE_APK && resultCode == RESULT_OK
-                && data != null && data.getData() != null) {
-            final Uri apkUri = data.getData();
+        if (requestCode == REQUEST_PICK_MCPE_APK && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            final Uri uri = data.getData();
             setButtonsEnabled(false);
-            statusLine.setText("Распаковка MCPE 1.1.5 APK... Подождите.");
-            HostLogManager.appendJavaLog(this, "Importing APK from URI: " + apkUri);
-
+            statusLine.setText("Импорт APK и распаковка 32-bit библиотек...");
+            HostLogManager.appendJavaLog(this, "Importing APK from URI: " + uri);
             new Thread(new Runnable() {
                 @Override
                 public void run() {
                     try {
-                        final PackageInfo info = McpeApkManager.importApkFromUri(Arm64HostActivity.this, apkUri);
-                        final String ver = (info != null && info.versionName != null) ? info.versionName : "1.1.5";
+                        final PackageInfo info = McpeApkManager.importApk(Arm64HostActivity.this, uri);
+                        final String ver = (info != null && info.versionName != null) ? info.versionName : "unknown";
                         HostLogManager.appendJavaLog(Arm64HostActivity.this, "Imported MCPE APK successfully: " + ver);
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
                                 setButtonsEnabled(true);
                                 Toast.makeText(Arm64HostActivity.this,
-                                        "MCPE " + ver + " импортирован! Нажми 'Этап 2: ELF32 + FMOD'.",
-                                        Toast.LENGTH_LONG).show();
+                                        "MCPE " + ver + " импортирован!", Toast.LENGTH_LONG).show();
                                 refreshStatusAndConsole();
                             }
                         });
                     } catch (final Exception e) {
-                        HostLogManager.appendJavaLog(Arm64HostActivity.this, "APK import error: " + e);
+                        HostLogManager.appendJavaLog(Arm64HostActivity.this, "APK import FAILED: " + e);
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
                                 setButtonsEnabled(true);
                                 Toast.makeText(Arm64HostActivity.this,
-                                        "Ошибка импорта: " + e.getMessage(),
-                                        Toast.LENGTH_LONG).show();
+                                        "Ошибка импорта: " + e.getMessage(), Toast.LENGTH_LONG).show();
                                 refreshStatusAndConsole();
                             }
                         });
@@ -326,5 +299,14 @@ public class Arm64HostActivity extends Activity {
                 }
             }).start();
         }
+    }
+
+    private void setButtonsEnabled(boolean enabled) {
+        btnLaunchMcpe.setEnabled(enabled);
+        btnManageScripts.setEnabled(enabled);
+        btnManagePatches.setEnabled(enabled);
+        btnImport.setEnabled(enabled);
+        btnInstallDemo.setEnabled(enabled);
+        chkSafeMode.setEnabled(enabled);
     }
 }

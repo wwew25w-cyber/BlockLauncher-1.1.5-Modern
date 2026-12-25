@@ -15,7 +15,8 @@ public final class PatchUtils {
 	private PatchUtils(){}
 
 	private static ByteBuffer positionBuf(ByteBuffer buf, int addr) {
-		if (buf == MainActivity.minecraftLibBuffer && addr >= 0 && addr < MaraudersMap.minecraftTextBuffer.capacity()) {
+		if (buf == MainActivity.minecraftLibBuffer && MaraudersMap.minecraftTextBuffer != null
+				&& addr >= 0 && addr < MaraudersMap.minecraftTextBuffer.capacity()) {
 			buf = MaraudersMap.minecraftTextBuffer;
 		}
 		buf.position(addr);
@@ -23,7 +24,7 @@ public final class PatchUtils {
 	}
 
 	public static void patch(ByteBuffer buf, com.joshuahuelsman.patchtool.PTPatch patch) {
-		MinecraftVersion.PatchTranslator translator = minecraftVersion.translator;
+		MinecraftVersion.PatchTranslator translator = minecraftVersion != null ? minecraftVersion.translator : null;
 		for(patch.count = 0; patch.count < patch.getNumPatches(); patch.count++){
 			int addr = patch.getNextAddr();
 			if (translator != null) addr = translator.get(addr);

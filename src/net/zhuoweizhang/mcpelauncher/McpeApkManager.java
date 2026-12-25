@@ -268,6 +268,152 @@ public final class McpeApkManager {
         return base;
     }
 
+    /**
+     * Extracts assets/bl_arm32/*.so into files/bl_arm32/ whenever the app versionCode changes.
+     */
+    public static File ensureBlArm32Extracted(Context ctx) {
+        File outDir = new File(ctx.getFilesDir(), "bl_arm32");
+        if (!outDir.exists()) outDir.mkdirs();
+        int curVer = 0;
+        try {
+            curVer = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0).versionCode;
+        } catch (Throwable ignored) {}
+        File verFile = new File(outDir, ".version");
+        String curVerStr = String.valueOf(curVer);
+        boolean upToDate = false;
+        if (verFile.isFile()) {
+            try (BufferedInputStream bis = new BufferedInputStream(new FileInputStream(verFile))) {
+                byte[] b = new byte[32];
+                int n = bis.read(b);
+                if (n > 0 && curVerStr.equals(new String(b, 0, n, "UTF-8").trim())) {
+                    upToDate = new File(outDir, "libmcpelauncher.so").isFile()
+                            && new File(outDir, "libmcpelauncher_tinysubstrate.so").isFile()
+                            && new File(outDir, "libgnustl_shared.so").isFile();
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (upToDate) return outDir;
+
+        try {
+            String[] names = ctx.getAssets().list("bl_arm32");
+            if (names != null) {
+                byte[] buf = new byte[32768];
+                for (String name : names) {
+                    File dst = new File(outDir, name);
+                    try (InputStream is = ctx.getAssets().open("bl_arm32/" + name);
+                         OutputStream os = new FileOutputStream(dst)) {
+                        int n;
+                        while ((n = is.read(buf)) != -1) {
+                            os.write(buf, 0, n);
+                        }
+                    }
+                }
+            }
+            try (FileOutputStream fos = new FileOutputStream(verFile)) {
+                fos.write(curVerStr.getBytes("UTF-8"));
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "ensureBlArm32Extracted error: " + t);
+        }
+        return outDir;
+    }
+
+    /**
+     * Applies all enabled .ptpatch files to a copy of libminecraftpe.so before ELF32 loading.
+     * Returns the patched file path, or "" if no patches are enabled / safeMode is active.
+     */
+    public static String preparePatchedLibMinecraft(Context ctx, boolean safeMode) {
+        if (safeMode) return "";
+        java.util.Set<String> enabled = Utils.getEnabledPatches();
+        if (enabled == null || enabled.isEmpty()) return "";
+
+        File orig = new File(getImportedLibDir(ctx), "libminecraftpe.so");
+        if (!orig.isFile()) return "";
+
+        File patchedDir = ctx.getDir("patched", 0);
+        File patchedFile = new File(patchedDir, "libminecraftpe.so");
+
+        try {
+            byte[] libBytes = new byte[(int) orig.length()];
+            try (java.io.DataInputStream dis = new java.io.DataInputStream(
+                    new BufferedInputStream(new FileInputStream(orig)))) {
+                dis.readFully(libBytes);
+            }
+            java.nio.ByteBuffer libBuf = java.nio.ByteBuffer.wrap(libBytes);
+            int applied = 0;
+            int failed = 0;
+            for (String patchPath : enabled) {
+                File pf = new File(patchPath);
+                if (!pf.isFile()) continue;
+                try {
+                    com.joshuahuelsman.patchtool.PTPatch patch = new com.joshuahuelsman.patchtool.PTPatch();
+                    patch.loadPatch(pf);
+                    if (!patch.checkMagic()) {
+                        failed++;
+                        Log.w(TAG, "Invalid .ptpatch magic: " + pf.getName());
+                        continue;
+                    }
+                    net.zhuoweizhang.mcpelauncher.patch.PatchUtils.patch(libBuf, patch);
+                    applied++;
+                    Log.i(TAG, "Applied .ptpatch: " + pf.getName());
+                } catch (Throwable t) {
+                    failed++;
+                    Log.e(TAG, "Failed applying .ptpatch " + pf.getName() + ": " + t);
+                }
+            }
+            if (applied == 0) {
+                return "";
+            }
+            try (FileOutputStream fos = new FileOutputStream(patchedFile)) {
+                fos.write(libBytes);
+            }
+            net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(ctx,
+                    "Applied " + applied + " .ptpatch patch(es) to libminecraftpe.so (failed=" + failed + ")");
+            Utils.getPrefs(1).edit().putBoolean("force_prepatch", false).apply();
+            return patchedFile.getAbsolutePath();
+        } catch (Throwable t) {
+            Log.e(TAG, "preparePatchedLibMinecraft error: " + t);
+            net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(ctx,
+                    "preparePatchedLibMinecraft ERROR: " + t);
+            return "";
+        }
+    }
+
+    /**
+     * Copies a user-selected Android SAF document Uri into destDir using its real DISPLAY_NAME.
+     */
+    public static File copySafUriToDir(Context ctx, Uri uri, File destDir, String defaultExt) throws IOException {
+        if (!destDir.exists()) destDir.mkdirs();
+        String displayName = null;
+        try (android.database.Cursor cursor = ctx.getContentResolver().query(
+                uri, new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                displayName = cursor.getString(0);
+            }
+        } catch (Throwable ignored) {}
+        if (displayName == null || displayName.trim().isEmpty()) {
+            String last = uri.getLastPathSegment();
+            displayName = (last != null && !last.isEmpty()) ? last : ("imported_" + System.currentTimeMillis() + defaultExt);
+        }
+        int slash = Math.max(displayName.lastIndexOf('/'), displayName.lastIndexOf('\\'));
+        if (slash >= 0) displayName = displayName.substring(slash + 1);
+        int colon = displayName.lastIndexOf(':');
+        if (colon >= 0) displayName = displayName.substring(colon + 1);
+        if (displayName.isEmpty()) displayName = "imported_" + System.currentTimeMillis() + defaultExt;
+
+        File dst = new File(destDir, displayName);
+        try (InputStream is = ctx.getContentResolver().openInputStream(uri);
+             OutputStream os = new FileOutputStream(dst)) {
+            if (is == null) throw new IOException("Cannot open input stream for " + uri);
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                os.write(buf, 0, n);
+            }
+        }
+        return dst;
+    }
+
     private static void deleteRecursive(File f) {
         if (f == null || !f.exists()) return;
         if (f.isDirectory()) {

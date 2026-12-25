@@ -28,8 +28,12 @@
 
 #include <dobby.h>
 #include <android/log.h>
+#include <dlfcn.h>
 
 static Elf_Sym* soinfo_elf_lookup(soinfo* si, unsigned hash, const char* name) {
+    if (!si || !si->symtab || !si->strtab || !si->bucket || !si->chain || si->nbucket == 0) {
+        return NULL;
+    }
     Elf_Sym* symtab = si->symtab;
     const char* strtab = si->strtab;
 
@@ -64,32 +68,26 @@ static unsigned elfhash(const char* _name) {
     return h;
 }
 
-/* This is used by dlsym(3).  It performs symbol lookup only within the
-   specified soinfo object and not in any of its dependencies.
-
-   TODO: Only looking in the specified soinfo seems wrong. dlsym(3) says
-   that it should do a breadth first search through the dependency
-   tree. This agrees with the ELF spec (aka System V Application
-   Binary Interface) where in Chapter 5 it discuss resolving "Shared
-   Object Dependencies" in breadth first search order.
- */
 Elf_Sym* dlsym_handle_lookup(soinfo* si, const char* name) {
     return soinfo_elf_lookup(si, elfhash(name), name);
 }
 
 Elf_Sym* dobby_elfsym(void* si, const char* name) {
+    if (!si || si == RTLD_DEFAULT || si == RTLD_NEXT) return NULL;
     return soinfo_elf_lookup(reinterpret_cast<soinfo*>(si), elfhash(name), name);
 }
 
 void* dobby_dlsym(void* handle, const char* symbol) {
-
-  soinfo* found = NULL;
-  Elf_Sym* sym = NULL;
-  found = reinterpret_cast<soinfo*>(handle);
-  sym = dlsym_handle_lookup(found, symbol);
-
-  if (sym != NULL) {
-    return reinterpret_cast<void*>(sym->st_value + found->base/*load_bias*/);
+  if (handle && handle != RTLD_DEFAULT && handle != RTLD_NEXT) {
+    soinfo* found = reinterpret_cast<soinfo*>(handle);
+    Elf_Sym* sym = dlsym_handle_lookup(found, symbol);
+    if (sym != NULL) {
+      return reinterpret_cast<void*>(sym->st_value + found->base/*load_bias*/);
+    }
+  }
+  void* fallback = dlsym(handle, symbol);
+  if (fallback != NULL) {
+    return fallback;
   }
   __android_log_print(ANDROID_LOG_ERROR, "Dobby", "Failed when looking up %s\n", symbol);
   return NULL;

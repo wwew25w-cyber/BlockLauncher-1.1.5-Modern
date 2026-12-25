@@ -60,7 +60,14 @@ Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeRunStage3Test(
 
 JNIEXPORT jstring JNICALL
 Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeBootMcpeRuntime(
-        JNIEnv* env, jclass /*clazz*/, jobject activityObj, jstring jMcpeLibDir, jstring jMcpeApkPath) {
+        JNIEnv* env,
+        jclass /*clazz*/,
+        jobject activityObj,
+        jstring jMcpeLibDir,
+        jstring jMcpeApkPath,
+        jstring jMcpeSoOverride,
+        jstring jBlLibDir,
+        jboolean enableBlMods) {
     if (!g_java_vm && env) env->GetJavaVM(&g_java_vm);
     std::string err;
     bool ok = blhost::McpeRuntime::Instance().Boot(
@@ -69,8 +76,17 @@ Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeBootMcpeRuntime(
             activityObj,
             JStringToStd(env, jMcpeLibDir),
             JStringToStd(env, jMcpeApkPath),
+            JStringToStd(env, jMcpeSoOverride),
+            JStringToStd(env, jBlLibDir),
+            enableBlMods == JNI_TRUE,
             &err);
     return env->NewStringUTF(ok ? "OK" : err.c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeIsBlLoaded(
+        JNIEnv* /*env*/, jclass /*clazz*/) {
+    return blhost::McpeRuntime::Instance().IsBlLoaded() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL

@@ -423,7 +423,21 @@ void ThunkRegistry::RegisterCoreAndroidThunks() {
         return true;
     });
     RegisterThunk("mprotect", [](GuestCpu& cpu) {
+        uint32_t addr = cpu.Regs()[0];
+        uint32_t len = cpu.Regs()[1];
+        if (len > 0) {
+            cpu.InvalidateCacheRange(addr, len);
+            GuestCpu::NotifyGlobalCacheFlush(addr, len);
+        }
         cpu.Regs()[0] = 0;
+        return true;
+    });
+    RegisterDataSymbol("__page_size", GuestMemory::kPageSizeAddr);
+    RegisterThunk("syslog", [](GuestCpu& cpu) {
+        std::string fmt = cpu.Memory().ReadCString(cpu.Regs()[1], 512);
+        GuestVarArgs va(cpu, 2);
+        std::string msg = FormatGuestPrintf(cpu.Memory(), fmt, va);
+        LogInfo("[guest syslog] %s", msg.c_str());
         return true;
     });
 

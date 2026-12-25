@@ -106,8 +106,9 @@ void GuestMemory::InitTlsBlock(uint32_t tls_addr, uint32_t thread_id_val) {
 }
 
 void GuestMemory::InitBionicDataTables() {
-    // 1. __stack_chk_guard (uintptr_t variable)
+    // 1. __stack_chk_guard & __page_size
     Write32(kStackChkGuardAddr, kStackCanary);
+    Write32(kPageSizeAddr, kPageSize);
 
     // 2. __sF[3] (array of 3 Bionic struct __sFILE, 84 bytes each; short _file is at offset +14)
     for (uint32_t i = 0; i < 3; ++i) {

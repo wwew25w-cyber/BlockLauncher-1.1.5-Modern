@@ -143,6 +143,23 @@ uint32_t JniBridge32::WrapObject(JNIEnv* env64, jobject obj64) {
     return h;
 }
 
+void JniBridge32::ReleaseObject(JNIEnv* env64, uint32_t handle32) {
+    if (!handle32) return;
+    jobject gref = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto it = obj_handles_.find(handle32);
+        if (it != obj_handles_.end()) {
+            gref = it->second;
+            obj_handles_.erase(it);
+        }
+    }
+    if (gref) {
+        JNIEnv* env = env64 ? env64 : GetHostEnv();
+        if (env) env->DeleteGlobalRef(gref);
+    }
+}
+
 jobject JniBridge32::UnwrapObject(uint32_t handle32) const {
     if (handle32 == 0) return nullptr;
     std::lock_guard<std::mutex> lock(mutex_);

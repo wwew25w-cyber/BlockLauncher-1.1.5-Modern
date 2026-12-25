@@ -35,6 +35,7 @@ add_library(blhost SHARED
     src/thunks_egl_gles.cpp
     src/elf32_loader.cpp
     src/mcpe_runtime.cpp
+    src/bl_jni_trampolines_gen.cpp
     src/stage2_runner.cpp
     src/stage3_runner.cpp
     src/jni_bridge.cpp

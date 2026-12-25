@@ -1,6 +1,7 @@
 #include "mcpe_runtime.h"
 #include "bl_log.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -325,16 +326,24 @@ bool McpeRuntime::Boot(JavaVM* vm64,
                        jobject /*activity_obj*/,
                        const std::string& mcpe_lib_dir,
                        const std::string& mcpe_apk_path,
+                       const std::string& mcpe_so_override,
+                       const std::string& bl_lib_dir,
+                       bool enable_bl_mods,
                        std::string* out_error) {
     std::lock_guard<std::recursive_mutex> lk(ui_cpu_mutex_);
     if (booted_) {
-        LogInfo("[McpeRuntime] Already booted — reusing live 32-bit MCPE instance");
+        LogInfo("[McpeRuntime] Already booted — reusing live 32-bit MCPE instance (bl=%d)",
+                bl_mod_ ? 1 : 0);
         RegisterHostMainActivityNatives(env64);
+        if (bl_mod_ && !bl_natives_registered_) {
+            bl_natives_registered_ = RegisterBlockLauncherNatives(env64);
+        }
         return true;
     }
 
     auto t0 = std::chrono::steady_clock::now();
-    LogInfo("[McpeRuntime] Booting live MCPE 1.1.5 ARM32 runtime...");
+    LogInfo("[McpeRuntime] Booting live MCPE 1.1.5 ARM32 runtime (bl_mods=%d)...",
+            enable_bl_mods ? 1 : 0);
     GuestCpu::SetGlobalSigIllHandler(0);
 
     mem_ = std::make_unique<GuestMemory>();
@@ -369,9 +378,14 @@ bool McpeRuntime::Boot(JavaVM* vm64,
             if (handle == kVirtualGlesHandle) {
                 return egl_gles_->FindProcAddress(sym);
             }
-            uint32_t addr = loader_->FindSymbolInModule(handle, sym);
-            if (addr) return addr;
-            if (handle == 0) {
+            // Android Bionic ARM32: RTLD_DEFAULT = (void*)-1 (0xFFFFFFFF), RTLD_NEXT = (void*)-2 (0xFFFFFFFE)
+            bool is_global = (handle == 0u || handle == 0xFFFFFFFFu || handle == 0xFFFFFFFEu);
+            if (!is_global) {
+                uint32_t addr = loader_->FindSymbolInModule(handle, sym);
+                if (addr) return addr;
+            } else {
+                uint32_t addr = loader_->FindGlobalSymbol(sym);
+                if (addr) return addr;
                 uint32_t gl = egl_gles_->FindProcAddress(sym);
                 if (gl) return gl;
                 return thunks_->Resolve(sym);
@@ -379,11 +393,39 @@ bool McpeRuntime::Boot(JavaVM* vm64,
             return 0;
         });
 
+    // Register dladdr(const void* addr, Dl_info* info) for BlockLauncher vtable inspection
+    thunks_->RegisterThunk("dladdr", [this](GuestCpu& cpu) {
+        uint32_t addr = cpu.Regs()[0];
+        uint32_t info_ptr = cpu.Regs()[1];
+        if (!info_ptr || !loader_) {
+            cpu.Regs()[0] = 0;
+            return true;
+        }
+        std::string mod_name, sym_name;
+        uint32_t mod_base = 0, sym_addr = 0;
+        if (!loader_->FindSymbolByAddress(addr, &mod_name, &mod_base, &sym_name, &sym_addr)) {
+            cpu.Regs()[0] = 0;
+            return true;
+        }
+        uint32_t fn32 = mod_name.empty() ? 0 : cpu.Memory().WriteCStringToHeap(mod_name);
+        uint32_t sn32 = sym_name.empty() ? 0 : cpu.Memory().WriteCStringToHeap(sym_name);
+        cpu.Memory().Write32(info_ptr + 0, fn32);
+        cpu.Memory().Write32(info_ptr + 4, mod_base);
+        cpu.Memory().Write32(info_ptr + 8, sn32);
+        cpu.Memory().Write32(info_ptr + 12, sym_addr);
+        cpu.Regs()[0] = 1;
+        return true;
+    });
+
     main_cpu_ = std::make_unique<GuestCpu>(
         *mem_,
         [this](GuestCpu& c, uint32_t swi) -> bool { return thunks_->DispatchSvc(c, swi); },
         shared_mon_, 0);
     main_cpu_->SetMaxSvcCalls(0);  // Unlimited for live gameplay
+
+    GuestCpu::SetGlobalCacheFlushCallback([this](uint32_t vaddr, size_t size) {
+        InvalidateAllCpuCaches(vaddr, size);
+    });
 
     LogInfo("[McpeRuntime] Registered %zu total thunks & data symbols", thunks_->RegisteredCount());
 
@@ -405,17 +447,21 @@ bool McpeRuntime::Boot(JavaVM* vm64,
         LogInfo("[McpeRuntime] libfmod JNI_OnLoad -> ok=%d ret=0x%08x", r.ok ? 1 : 0, r.r0);
     }
 
-    // 2. Load & init libminecraftpe.so (expect 0 unresolved symbols!)
-    mcpe_mod_ = loader_->LoadModule(mcpe_lib_dir + "/libminecraftpe.so", &err);
+    // 2. Load & init libminecraftpe.so (original or .ptpatch-patched copy)
+    const std::string mcpe_path = !mcpe_so_override.empty()
+        ? mcpe_so_override
+        : (mcpe_lib_dir + "/libminecraftpe.so");
+    LogInfo("[McpeRuntime] Loading libminecraftpe.so from: %s", mcpe_path.c_str());
+    mcpe_mod_ = loader_->LoadModule(mcpe_path, &err);
     if (!mcpe_mod_) {
         if (out_error) *out_error = "Failed to load libminecraftpe.so: " + err;
         LogError("[McpeRuntime] %s", err.c_str());
         return false;
     }
-    LogInfo("[McpeRuntime] libminecraftpe.so loaded @ 0x%08x (unresolved=%zu)",
-            mcpe_mod_->base_addr, mcpe_mod_->unresolved_symbols.size());
+    LogInfo("[McpeRuntime] libminecraftpe.so loaded @ 0x%08x (soinfo=0x%08x, unresolved=%zu)",
+            mcpe_mod_->base_addr, mcpe_mod_->handle, mcpe_mod_->unresolved_symbols.size());
     for (const auto& s : mcpe_mod_->unresolved_symbols) {
-        LogWarn("[McpeRuntime] STILL UNRESOLVED: %s", s.c_str());
+        LogWarn("[McpeRuntime] STILL UNRESOLVED (mcpe): %s", s.c_str());
     }
 
     if (!loader_->RunConstructors(*mcpe_mod_, *main_cpu_, &err)) {
@@ -433,6 +479,53 @@ bool McpeRuntime::Boot(JavaVM* vm64,
         }
     }
 
+    // 3. Stage 5: Load 32-bit BlockLauncher native modding stack (gnustl + tinysubstrate + libmcpelauncher)
+    if (enable_bl_mods && !bl_lib_dir.empty()) {
+        LogInfo("[McpeRuntime] Stage 5: Loading BlockLauncher 32-bit stack from %s...", bl_lib_dir.c_str());
+        gnustl_mod_ = loader_->LoadModule(bl_lib_dir + "/libgnustl_shared.so", &err);
+        if (gnustl_mod_) {
+            if (!loader_->RunConstructors(*gnustl_mod_, *main_cpu_, &err)) {
+                LogWarn("[McpeRuntime] libgnustl_shared.so ctors warning: %s", err.c_str());
+            }
+        } else {
+            LogWarn("[McpeRuntime] Could not load libgnustl_shared.so: %s", err.c_str());
+        }
+
+        substrate_mod_ = loader_->LoadModule(bl_lib_dir + "/libmcpelauncher_tinysubstrate.so", &err);
+        if (!substrate_mod_) {
+            LogError("[McpeRuntime] Failed to load libmcpelauncher_tinysubstrate.so: %s", err.c_str());
+        } else {
+            for (const auto& s : substrate_mod_->unresolved_symbols) {
+                LogWarn("[McpeRuntime] UNRESOLVED (tinysubstrate): %s", s.c_str());
+            }
+            if (!loader_->RunConstructors(*substrate_mod_, *main_cpu_, &err)) {
+                LogError("[McpeRuntime] tinysubstrate ctors failed: %s", err.c_str());
+            }
+        }
+
+        bl_mod_ = loader_->LoadModule(bl_lib_dir + "/libmcpelauncher.so", &err);
+        if (!bl_mod_) {
+            LogError("[McpeRuntime] Failed to load libmcpelauncher.so: %s", err.c_str());
+        } else {
+            LogInfo("[McpeRuntime] libmcpelauncher.so loaded @ 0x%08x (exports=%zu, unresolved=%zu)",
+                    bl_mod_->base_addr, bl_mod_->exports.size(), bl_mod_->unresolved_symbols.size());
+            int shown = 0;
+            for (const auto& s : bl_mod_->unresolved_symbols) {
+                if (shown++ < 25) {
+                    LogWarn("[McpeRuntime] UNRESOLVED (libmcpelauncher): %s", s.c_str());
+                }
+            }
+            if (!loader_->RunConstructors(*bl_mod_, *main_cpu_, &err)) {
+                LogError("[McpeRuntime] libmcpelauncher.so ctors failed: %s", err.c_str());
+            }
+            if (uint32_t bl_onload = loader_->FindSymbolInModule(bl_mod_->handle, "JNI_OnLoad")) {
+                auto r = main_cpu_->CallGuestFunction(bl_onload, jni32_->GuestJavaVmAddr(), 0);
+                LogInfo("[McpeRuntime] libmcpelauncher JNI_OnLoad -> ok=%d ret=0x%08x", r.ok ? 1 : 0, r.r0);
+            }
+            bl_natives_registered_ = RegisterBlockLauncherNatives(env64);
+        }
+    }
+
     if (!RegisterHostMainActivityNatives(env64)) {
         if (out_error) *out_error = "RegisterNatives(MainActivity) failed";
         return false;
@@ -441,8 +534,8 @@ bool McpeRuntime::Boot(JavaVM* vm64,
     booted_ = true;
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                   std::chrono::steady_clock::now() - t0).count();
-    LogInfo("[McpeRuntime] Boot COMPLETE in %lld ms (mapped=%zu MiB)",
-            static_cast<long long>(ms), mem_->MappedBytes() / (1024 * 1024));
+    LogInfo("[McpeRuntime] Boot COMPLETE in %lld ms (mapped=%zu MiB, bl_mods=%d)",
+            static_cast<long long>(ms), mem_->MappedBytes() / (1024 * 1024), bl_mod_ ? 1 : 0);
     return true;
 }
 
@@ -558,20 +651,60 @@ GuestCallResult McpeRuntime::CallActivityCallback(uint32_t callback_offset, uint
 }
 
 GuestCallResult McpeRuntime::CallMcpeJni(const std::string& symbol_name, const std::vector<uint32_t>& args) {
-    std::lock_guard<std::recursive_mutex> lk(ui_cpu_mutex_);
     GuestCallResult r{};
-    if (!booted_ || !mcpe_mod_ || !main_cpu_) return r;
+    if (!booted_ || !mcpe_mod_) return r;
     uint32_t fn = loader_->FindSymbolInModule(mcpe_mod_->handle, symbol_name);
     if (!fn) {
         LogWarn("[JNI64->32] Symbol not found in libminecraftpe.so: %s", symbol_name.c_str());
         r.ok = true;
         return r;
     }
-    r = main_cpu_->CallGuestFunctionArgs(fn, args);
+    if (GuestCpu* active = GuestCpu::CurrentThreadCpu()) {
+        r = active->CallGuestFunctionArgs(fn, args);
+    } else {
+        std::lock_guard<std::recursive_mutex> lk(ui_cpu_mutex_);
+        if (!main_cpu_) return r;
+        r = main_cpu_->CallGuestFunctionArgs(fn, args);
+    }
     if (!r.ok) {
         LogError("[JNI64->32] %s (0x%08x) FAILED: %s", symbol_name.c_str(), fn, r.error.c_str());
     }
     return r;
+}
+
+GuestCallResult McpeRuntime::CallBlJni(const std::string& symbol_name, const std::vector<uint32_t>& args) {
+    GuestCallResult r{};
+    if (!booted_ || !bl_mod_) return r;
+    uint32_t fn = loader_->FindSymbolInModule(bl_mod_->handle, symbol_name);
+    if (!fn) {
+        static std::atomic<int> miss_cnt{0};
+        if (miss_cnt.fetch_add(1) < 25) {
+            LogWarn("[BL-JNI] Symbol not found in libmcpelauncher.so: %s", symbol_name.c_str());
+        }
+        r.ok = true;
+        return r;
+    }
+    if (GuestCpu* active = GuestCpu::CurrentThreadCpu()) {
+        r = active->CallGuestFunctionArgs(fn, args);
+    } else {
+        std::lock_guard<std::recursive_mutex> lk(ui_cpu_mutex_);
+        if (!main_cpu_) return r;
+        r = main_cpu_->CallGuestFunctionArgs(fn, args);
+    }
+    if (!r.ok) {
+        LogError("[BL-JNI] %s (0x%08x) FAILED: %s", symbol_name.c_str(), fn, r.error.c_str());
+    }
+    return r;
+}
+
+void McpeRuntime::InvalidateAllCpuCaches(uint32_t vaddr, size_t size) {
+    if (size == 0) size = 0x1000u;
+    if (main_cpu_) {
+        main_cpu_->InvalidateCacheRange(vaddr, size);
+    }
+    if (pthreads_) {
+        pthreads_->InvalidateAllWorkerCaches(vaddr, size);
+    }
 }
 
 }  // namespace blhost

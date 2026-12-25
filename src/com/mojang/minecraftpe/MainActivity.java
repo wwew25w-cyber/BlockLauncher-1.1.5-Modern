@@ -351,12 +351,25 @@ public class MainActivity extends NativeActivity {
 
 		if (arm64HostMode) {
 			textureOverrides.clear();
+			loadTexturePack();
+			if (allowScriptOverrideTextures()) {
+				textureOverrides.add(new ScriptOverrideTexturePack(this));
+			}
+
+			boolean safeMode = isSafeMode();
+			File blArm32Dir = McpeApkManager.ensureBlArm32Extracted(this);
+			String patchedSo = McpeApkManager.preparePatchedLibMinecraft(this, safeMode);
 			String apkPath = McpeApkManager.getImportedApkFile(this).getAbsolutePath();
 			String bootRes = net.zhuoweizhang.mcpelauncher.host.NativeHostBridge.bootMcpeRuntimeSafe(
-					this, mcAppInfo.nativeLibraryDir, apkPath);
+					this,
+					mcAppInfo.nativeLibraryDir,
+					apkPath,
+					patchedSo,
+					blArm32Dir.getAbsolutePath(),
+					!safeMode);
 			if (!"OK".equals(bootRes)) {
 				net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
-						"Stage 4 bootMcpeRuntime FAILED: " + bootRes);
+						"Stage 5 bootMcpeRuntime FAILED: " + bootRes);
 				Toast.makeText(this, "Ошибка запуска MCPE: " + bootRes, Toast.LENGTH_LONG).show();
 				finish();
 				return;
@@ -369,6 +382,38 @@ public class MainActivity extends NativeActivity {
 						"FMOD.init warning: " + t);
 			}
 			libLoaded = true;
+
+			if (!safeMode && net.zhuoweizhang.mcpelauncher.host.NativeHostBridge.isBlLoadedSafe()) {
+				try {
+					net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
+							"Stage 5: Calling ScriptManager.nativePrePatch()...");
+					ScriptManager.nativePrePatch(false, this, false);
+					if (Utils.getPrefs(0).getBoolean("zz_desktop_gui", false)) {
+						ScriptManager.nativeModPESetDesktopGui(true);
+					}
+					if (Utils.getPrefs(0).getBoolean("zz_script_enable", true)) {
+						net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
+								"Stage 5: Calling ScriptManager.init()...");
+						ScriptManager.init(this);
+						if (ScriptManager.modPkgTexturePack != null) {
+							textureOverrides.add(ScriptManager.modPkgTexturePack);
+						}
+					} else {
+						ScriptManager.loadEnabledScriptsNames(this);
+					}
+					net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
+							"Stage 5: BlockLauncher nativePrePatch + ScriptManager.init COMPLETE!");
+				} catch (Throwable t) {
+					t.printStackTrace();
+					net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
+							"Stage 5 ScriptManager init ERROR: " + t);
+					Toast.makeText(this, "Ошибка инициализации модов: " + t.getMessage(), Toast.LENGTH_LONG).show();
+				}
+			} else {
+				try {
+					ScriptManager.loadEnabledScriptsNames(this);
+				} catch (Throwable ignored) {}
+			}
 
 			displayMetrics = new DisplayMetrics();
 			setVolumeControlStream(AudioManager.STREAM_MUSIC);
@@ -386,7 +431,7 @@ public class MainActivity extends NativeActivity {
 			java.net.CookieHandler.setDefault(cookieManager);
 
 			net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
-					"LauncherActivity Stage 4 onCreate COMPLETE!");
+					"LauncherActivity Stage 5 onCreate COMPLETE!");
 			return;
 		}
 
@@ -516,6 +561,19 @@ public class MainActivity extends NativeActivity {
 	protected void onResume() {
 		super.onResume();
 		if (arm64HostMode) {
+			if (hoverCar == null) {
+				getWindow().getDecorView().post(new Runnable() {
+					public void run() {
+						try {
+							setupHoverCar();
+						} catch (Exception e) {
+							e.printStackTrace();
+						}
+					}
+				});
+			} else {
+				hoverCar.setVisible(!Utils.getPrefs(0).getBoolean("zz_hovercar_hide", false));
+			}
 			setImmersiveMode(true);
 			return;
 		}
