@@ -1,4 +1,5 @@
 #include <elf.h>
+#include "elf_compat.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
