@@ -10,8 +10,8 @@ android {
         applicationId "net.zhuoweizhang.mcpelauncher.modern"
         minSdk 26
         targetSdk 33
-        versionCode 11522
-        versionName "1.16.5-arm64-stage5.2"
+        versionCode 11523
+        versionName "1.16.5-arm64-stage5.2.1"
 
         ndk {
             abiFilters 'arm64-v8a'
@@ -50,12 +50,23 @@ android {
         checkReleaseBuilds false
     }
 
+    signingConfigs {
+        debug {
+            storeFile file('bl-modern-debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
+            signingConfig signingConfigs.debug
         }
         debug {
             minifyEnabled false
+            signingConfig signingConfigs.debug
         }
     }
 }
