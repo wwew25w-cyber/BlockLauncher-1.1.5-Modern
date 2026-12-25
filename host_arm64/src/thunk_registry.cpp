@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <exception>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -310,14 +311,26 @@ bool ThunkRegistry::DispatchSvc(GuestCpu& cpu, uint32_t swi) {
             return false;
         }
         fn = entries_[swi].fn;
-        if (trace_w0) dbg_name = entries_[swi].name;
+        dbg_name = entries_[swi].name;
     }
     if (trace_w0) {
         LogInfo("[W0 SVC#%llu] %s(R0=0x%08x R1=0x%08x R2=0x%08x) LR=0x%08x",
                 static_cast<unsigned long long>(cpu.TotalSvcCalls()),
                 dbg_name.c_str(), cpu.Regs()[0], cpu.Regs()[1], cpu.Regs()[2], cpu.Regs()[14]);
     }
-    return fn(cpu);
+    try {
+        return fn(cpu);
+    } catch (const std::exception& e) {
+        LogError("Thunk '%s' threw C++ exception: %s (LR=0x%08x)",
+                 dbg_name.c_str(), e.what(), cpu.Regs()[14]);
+        cpu.HaltWithError("Thunk exception in " + dbg_name + ": " + e.what());
+        return false;
+    } catch (...) {
+        LogError("Thunk '%s' threw unknown C++ exception (LR=0x%08x)",
+                 dbg_name.c_str(), cpu.Regs()[14]);
+        cpu.HaltWithError("Unknown thunk exception in " + dbg_name);
+        return false;
+    }
 }
 
 size_t ThunkRegistry::RegisteredCount() const {
@@ -920,7 +933,25 @@ void ThunkRegistry::RegisterCoreAndroidThunks() {
         return true;
     });
     RegisterThunk("nanosleep", [](GuestCpu& cpu) {
-        cpu.Regs()[0] = 0;
+        uint32_t req_addr = cpu.Regs()[0];
+        uint32_t rem_addr = cpu.Regs()[1];
+        if (!req_addr) {
+            cpu.Regs()[0] = static_cast<uint32_t>(-1);
+            return true;
+        }
+        struct timespec req {};
+        struct timespec rem {};
+        req.tv_sec = static_cast<time_t>(static_cast<int32_t>(cpu.Memory().Read32(req_addr + 0)));
+        req.tv_nsec = static_cast<long>(static_cast<int32_t>(cpu.Memory().Read32(req_addr + 4)));
+        if (req.tv_sec < 0) req.tv_sec = 0;
+        if (req.tv_sec > 5) req.tv_sec = 5;
+        if (req.tv_nsec < 0 || req.tv_nsec >= 1000000000L) req.tv_nsec = 0;
+        int r = ::nanosleep(&req, rem_addr ? &rem : nullptr);
+        if (rem_addr && r != 0) {
+            cpu.Memory().Write32(rem_addr + 0, static_cast<uint32_t>(rem.tv_sec));
+            cpu.Memory().Write32(rem_addr + 4, static_cast<uint32_t>(rem.tv_nsec));
+        }
+        cpu.Regs()[0] = static_cast<uint32_t>(r);
         return true;
     });
     RegisterThunk("sched_yield", [](GuestCpu& cpu) {

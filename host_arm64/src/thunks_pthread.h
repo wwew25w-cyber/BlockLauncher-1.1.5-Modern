@@ -52,7 +52,6 @@ private:
 
     struct WorkerThread {
         uint32_t tid = 0;
-        std::thread thread;
         std::mutex done_mutex;
         std::condition_variable done_cv;
         bool finished = false;
@@ -78,6 +77,7 @@ private:
     // Per-thread pthread_key_t values keyed by (tls_addr, key)
     uint32_t next_key_ = 1;
     std::unordered_map<uint64_t, uint32_t> tls_values_;
+    std::atomic<uint32_t> next_tid_{0x30000001u};
     std::atomic<size_t> spawned_count_{0};
     std::atomic<uint64_t> worker_max_svc_calls_{0};
     std::atomic<bool> shutting_down_{false};

@@ -7,6 +7,14 @@
 
 namespace blhost {
 
+namespace {
+thread_local uint32_t g_current_guest_tid = 0;
+
+uint32_t CurrentGuestTid(GuestCpu& cpu) {
+    return g_current_guest_tid ? g_current_guest_tid : (cpu.TlsAddr() + 0x400u);
+}
+}  // namespace
+
 PthreadManager::PthreadManager(GuestMemory& memory,
                                ThunkRegistry& thunks,
                                std::shared_ptr<Dynarmic::ExclusiveMonitor> shared_monitor)
@@ -37,17 +45,9 @@ void PthreadManager::Shutdown() {
         threads_.clear();
     }
     for (auto& wt : to_cleanup) {
-        if (!wt->thread.joinable()) continue;
-        // Wait briefly for worker to finish cleanly, otherwise detach so we never hang shutdown
         std::unique_lock<std::mutex> lk(wt->done_mutex);
-        bool done = wt->done_cv.wait_for(lk, std::chrono::milliseconds(200),
-                                         [&]() { return wt->finished; });
-        lk.unlock();
-        if (done) {
-            wt->thread.join();
-        } else {
-            wt->thread.detach();
-        }
+        wt->done_cv.wait_for(lk, std::chrono::milliseconds(150),
+                             [&]() { return wt->finished; });
     }
 }
 
@@ -277,17 +277,21 @@ void PthreadManager::RegisterThunks() {
 
         {
             std::unique_lock<std::mutex> clk(gc->mtx);
-            int wait_cycles = 0;
-            while (gc->seq == start_seq && !shutting_down_.load()) {
-                auto st = gc->cv.wait_for(clk, std::chrono::milliseconds(1500));
-                if (st == std::cv_status::timeout && gc->seq == start_seq) {
-                    wait_cycles++;
-                    if (wait_cycles <= 3) {
-                        LogWarn("[WATCHDOG] pthread_cond_wait(cond=0x%08x mtx=0x%08x) on tls=0x%08x waited %dms (LR=0x%08x)",
-                                cond_addr, mtx_addr, my_tls, wait_cycles * 1500, my_lr);
-                        LogWatchdogSnapshot();
+            if (my_tls == GuestMemory::kMainTlsBase) {
+                int wait_cycles = 0;
+                while (gc->seq == start_seq && !shutting_down_.load()) {
+                    auto st = gc->cv.wait_for(clk, std::chrono::milliseconds(3000));
+                    if (st == std::cv_status::timeout && gc->seq == start_seq) {
+                        wait_cycles++;
+                        if (wait_cycles <= 2) {
+                            LogWarn("[WATCHDOG] UI thread pthread_cond_wait(cond=0x%08x mtx=0x%08x) waited %dms (LR=0x%08x)",
+                                    cond_addr, mtx_addr, wait_cycles * 3000, my_lr);
+                            LogWatchdogSnapshot();
+                        }
                     }
                 }
+            } else {
+                gc->cv.wait(clk, [&]() { return gc->seq != start_seq || shutting_down_.load(); });
             }
         }
 
@@ -378,7 +382,7 @@ void PthreadManager::RegisterThunks() {
 
     // ===== Identity, Once, Keys, Cleanup =====
     thunks_.RegisterThunk("pthread_self", [](GuestCpu& cpu) {
-        cpu.Regs()[0] = cpu.TlsAddr() + 0x400u;
+        cpu.Regs()[0] = CurrentGuestTid(cpu);
         return true;
     });
     thunks_.RegisterThunk("pthread_equal", [](GuestCpu& cpu) {
@@ -409,14 +413,14 @@ void PthreadManager::RegisterThunks() {
     });
     thunks_.RegisterThunk("pthread_key_delete", ret_zero);
     thunks_.RegisterThunk("pthread_getspecific", [this](GuestCpu& cpu) {
-        uint64_t composite = (static_cast<uint64_t>(cpu.TlsAddr()) << 32) | cpu.Regs()[0];
+        uint64_t composite = (static_cast<uint64_t>(CurrentGuestTid(cpu)) << 32) | cpu.Regs()[0];
         std::lock_guard<std::mutex> lock(state_mutex_);
         auto it = tls_values_.find(composite);
         cpu.Regs()[0] = (it != tls_values_.end()) ? it->second : 0u;
         return true;
     });
     thunks_.RegisterThunk("pthread_setspecific", [this](GuestCpu& cpu) {
-        uint64_t composite = (static_cast<uint64_t>(cpu.TlsAddr()) << 32) | cpu.Regs()[0];
+        uint64_t composite = (static_cast<uint64_t>(CurrentGuestTid(cpu)) << 32) | cpu.Regs()[0];
         std::lock_guard<std::mutex> lock(state_mutex_);
         tls_values_[composite] = cpu.Regs()[1];
         cpu.Regs()[0] = 0;
@@ -429,8 +433,16 @@ void PthreadManager::RegisterThunks() {
     // ===== Real Worker Threads: pthread_create / pthread_join / pthread_detach =====
     thunks_.RegisterThunk("pthread_create", [this](GuestCpu& cpu) {
         uint32_t tid_out = cpu.Regs()[0];
+        uint32_t attr_addr = cpu.Regs()[1];
         uint32_t start_routine = cpu.Regs()[2];
         uint32_t arg = cpu.Regs()[3];
+
+        bool create_detached = false;
+        if (attr_addr && memory_.IsMapped(attr_addr)) {
+            if (memory_.Read32(attr_addr) == 1u) {  // PTHREAD_CREATE_DETACHED
+                create_detached = true;
+            }
+        }
 
         auto region = memory_.AllocThreadRegion();
         if (!region.valid) {
@@ -438,21 +450,25 @@ void PthreadManager::RegisterThunks() {
             return true;
         }
 
-        uint32_t tid = region.tls_addr + 0x400u;
+        uint32_t tid = next_tid_.fetch_add(1);
         if (tid_out) memory_.Write32(tid_out, tid);
 
         auto wt = std::make_shared<WorkerThread>();
         wt->tid = tid;
+        wt->detached = create_detached;
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
             threads_[tid] = wt;
         }
-        spawned_count_.fetch_add(1);
-        LogInfo("pthread_create: tid=0x%08x fn=0x%08x arg=0x%08x (slot=%zu)",
-                tid, start_routine, arg, region.slot_index);
+        size_t total_spawned = spawned_count_.fetch_add(1) + 1;
+        if (total_spawned <= 12) {
+            LogInfo("pthread_create: tid=0x%08x fn=0x%08x arg=0x%08x (slot=%zu, detached=%d)",
+                    tid, start_routine, arg, region.slot_index, create_detached ? 1 : 0);
+        }
 
         size_t proc_base = 4 + region.slot_index * 4;
-        wt->thread = std::thread([this, wt, region, proc_base, start_routine, arg]() {
+        std::thread([this, wt, region, proc_base, start_routine, arg]() {
+            g_current_guest_tid = wt->tid;
             GuestCallResult res{};
             try {
                 GuestCpu worker_cpu(
@@ -486,14 +502,22 @@ void PthreadManager::RegisterThunks() {
                 std::lock_guard<std::mutex> slk(state_mutex_);
                 wt->cpu = nullptr;
             }
+            // GuestCpu is fully destroyed here — safe to recycle the guest stack slot.
+            memory_.FreeThreadRegion(region.slot_index);
             {
                 std::lock_guard<std::mutex> lk(wt->done_mutex);
                 wt->retval = res.r0;
                 wt->finished = true;
             }
             wt->done_cv.notify_all();
-            memory_.FreeThreadRegion(region.slot_index);
-        });
+            {
+                std::lock_guard<std::mutex> slk(state_mutex_);
+                if (wt->detached || wt->joined) {
+                    threads_.erase(wt->tid);
+                }
+            }
+            g_current_guest_tid = 0;
+        }).detach();
 
         cpu.Regs()[0] = 0;
         return true;
@@ -502,21 +526,31 @@ void PthreadManager::RegisterThunks() {
     thunks_.RegisterThunk("pthread_join", [this](GuestCpu& cpu) {
         uint32_t tid = cpu.Regs()[0];
         uint32_t retval_out = cpu.Regs()[1];
+        uint32_t my_tid = CurrentGuestTid(cpu);
+        if (tid == my_tid) {
+            LogWarn("pthread_join(self 0x%08x) -> EDEADLK (LR=0x%08x)", tid, cpu.Regs()[14]);
+            cpu.Regs()[0] = 35u;  // EDEADLK
+            return true;
+        }
         std::shared_ptr<WorkerThread> wt;
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
             auto it = threads_.find(tid);
-            if (it != threads_.end()) {
-                wt = it->second;
-                threads_.erase(it);
+            if (it == threads_.end()) {
+                cpu.Regs()[0] = 3u;  // ESRCH
+                return true;
             }
+            wt = it->second;
+            if (wt->detached || wt->joined) {
+                cpu.Regs()[0] = 22u;  // EINVAL
+                return true;
+            }
+            wt->joined = true;
+            threads_.erase(it);
         }
-        if (!wt) {
-            cpu.Regs()[0] = 3u;  // ESRCH
-            return true;
-        }
-        if (wt->thread.joinable()) {
-            wt->thread.join();
+        {
+            std::unique_lock<std::mutex> lk(wt->done_mutex);
+            wt->done_cv.wait(lk, [&]() { return wt->finished || shutting_down_.load(); });
         }
         if (retval_out) {
             cpu.Memory().Write32(retval_out, wt->retval);
@@ -527,18 +561,19 @@ void PthreadManager::RegisterThunks() {
 
     thunks_.RegisterThunk("pthread_detach", [this](GuestCpu& cpu) {
         uint32_t tid = cpu.Regs()[0];
-        std::shared_ptr<WorkerThread> wt;
-        {
-            std::lock_guard<std::mutex> lock(state_mutex_);
-            auto it = threads_.find(tid);
-            if (it != threads_.end()) {
-                wt = it->second;
-                wt->detached = true;
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        auto it = threads_.find(tid);
+        if (it != threads_.end()) {
+            auto wt = it->second;
+            wt->detached = true;
+            bool done = false;
+            {
+                std::lock_guard<std::mutex> lk(wt->done_mutex);
+                done = wt->finished;
+            }
+            if (done) {
                 threads_.erase(it);
             }
-        }
-        if (wt && wt->thread.joinable()) {
-            wt->thread.detach();
         }
         cpu.Regs()[0] = 0;
         return true;
