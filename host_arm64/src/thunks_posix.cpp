@@ -1573,8 +1573,39 @@ void RegisterPosixThunks(ThunkRegistry& thunks) {
 
     // ===== 8. Signals, Semaphores, setjmp =====
     auto ret_zero = [](GuestCpu& cpu) { cpu.Regs()[0] = 0; return true; };
-    thunks.RegisterThunk("bsd_signal", ret_zero);
-    thunks.RegisterThunk("sigaction", ret_zero);
+    thunks.RegisterThunk("bsd_signal", [](GuestCpu& cpu) {
+        int sig = static_cast<int>(cpu.Regs()[0]);
+        uint32_t handler = cpu.Regs()[1];
+        uint32_t prev = 0;
+        if (sig == SIGILL) {
+            prev = GuestCpu::GetGlobalSigIllHandler();
+            GuestCpu::SetGlobalSigIllHandler(handler);
+        }
+        cpu.Regs()[0] = prev;
+        return true;
+    });
+    thunks.RegisterThunk("sigaction", [](GuestCpu& cpu) {
+        int sig = static_cast<int>(cpu.Regs()[0]);
+        uint32_t act_addr = cpu.Regs()[1];
+        uint32_t oldact_addr = cpu.Regs()[2];
+        if (sig == SIGILL) {
+            uint32_t prev = GuestCpu::GetGlobalSigIllHandler();
+            if (oldact_addr) {
+                cpu.Memory().Write32(oldact_addr + 0, prev);
+                cpu.Memory().Write32(oldact_addr + 4, 0);
+                cpu.Memory().Write32(oldact_addr + 8, 0);
+                cpu.Memory().Write32(oldact_addr + 12, 0);
+            }
+            if (act_addr) {
+                uint32_t new_handler = cpu.Memory().Read32(act_addr + 0);
+                GuestCpu::SetGlobalSigIllHandler(new_handler);
+            }
+        } else if (oldact_addr) {
+            cpu.Memory().Write32(oldact_addr + 0, 0);
+        }
+        cpu.Regs()[0] = 0;
+        return true;
+    });
     thunks.RegisterThunk("sigprocmask", ret_zero);
     thunks.RegisterThunk("raise", [](GuestCpu& cpu) {
         LogWarn("Guest called raise(%u)", cpu.Regs()[0]);
@@ -1582,11 +1613,14 @@ void RegisterPosixThunks(ThunkRegistry& thunks) {
         return true;
     });
     thunks.RegisterThunk("sigsetjmp", [](GuestCpu& cpu) {
-        // Save R4..R14 in guest jmp_buf; return 0 on initial set
         uint32_t env = cpu.Regs()[0];
         if (env) {
             for (uint32_t r = 4; r <= 14; ++r) {
                 cpu.Memory().Write32(env + (r - 4) * 4u, cpu.Regs()[r]);
+            }
+            auto& ext = cpu.ExtRegs();
+            for (uint32_t d = 16; d < 32; ++d) {
+                cpu.Memory().Write32(env + (12 + (d - 16)) * 4u, ext[d]);
             }
         }
         cpu.Regs()[0] = 0;
@@ -1598,6 +1632,10 @@ void RegisterPosixThunks(ThunkRegistry& thunks) {
         if (env) {
             for (uint32_t r = 4; r <= 14; ++r) {
                 cpu.Regs()[r] = cpu.Memory().Read32(env + (r - 4) * 4u);
+            }
+            auto& ext = cpu.ExtRegs();
+            for (uint32_t d = 16; d < 32; ++d) {
+                ext[d] = cpu.Memory().Read32(env + (12 + (d - 16)) * 4u);
             }
         }
         cpu.Regs()[0] = val;

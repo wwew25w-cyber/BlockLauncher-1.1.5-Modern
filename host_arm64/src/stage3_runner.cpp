@@ -28,6 +28,7 @@ std::string RunStage3McpeInitAndJniTest(JavaVM* vm64,
 
     try {
         auto t0 = std::chrono::steady_clock::now();
+        GuestCpu::SetGlobalSigIllHandler(0);
 
         GuestMemory mem;
         ThunkRegistry thunks(mem);

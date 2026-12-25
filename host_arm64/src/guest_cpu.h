@@ -69,6 +69,10 @@ public:
     void ResetSvcCounter() { total_svc_calls_ = 0; }
     void SetMaxSvcCalls(uint64_t limit) { max_svc_calls_ = limit; }
 
+    // Shared guest SIGILL handler (for OpenSSL/BoringSSL CPU feature probing via sigaction + sigsetjmp)
+    static void SetGlobalSigIllHandler(uint32_t handler_addr);
+    static uint32_t GetGlobalSigIllHandler();
+
 private:
     class AndroidCp15;
     class Callbacks;
@@ -96,6 +100,7 @@ private:
 
     std::string last_error_;
     bool returned_cleanly_ = false;
+    uint32_t pending_sigill_handler_ = 0;
     uint64_t total_svc_calls_ = 0;
     uint64_t max_svc_calls_ = 5000000;
 };

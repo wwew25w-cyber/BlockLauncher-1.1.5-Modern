@@ -1,9 +1,31 @@
 #include "guest_cpu.h"
 #include "bl_log.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 
 namespace blhost {
+
+namespace {
+
+std::atomic<uint32_t> g_sigill_handler{0};
+
+uint64_t HostMonotonicTicks() {
+    auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
+}
+
+}  // namespace
+
+void GuestCpu::SetGlobalSigIllHandler(uint32_t handler_addr) {
+    g_sigill_handler.store(handler_addr);
+}
+
+uint32_t GuestCpu::GetGlobalSigIllHandler() {
+    return g_sigill_handler.load();
+}
 
 class GuestCpu::AndroidCp15 final : public Dynarmic::A32::Coprocessor {
 public:
@@ -24,10 +46,12 @@ public:
             CRm == Dynarmic::A32::CoprocReg::C0 && opc2 == 2) {
             return tpidrurw_;
         }
-        // Legacy ARMv6/v7 CP15 barrier ops (DSB/DMB/ISB via c7): treat as safe no-op
+        // Legacy ARMv6/v7 CP15 barrier ops (DSB/DMB/ISB via c7)
         if (!two && opc1 == 0 && CRn == Dynarmic::A32::CoprocReg::C7) {
             return Callback{&NoOpWrite, std::nullopt};
         }
+        LogWarn("CP15 unhandled MCR(two=%d opc1=%u CRn=%d CRm=%d opc2=%u)",
+                two ? 1 : 0, opc1, static_cast<int>(CRn), static_cast<int>(CRm), opc2);
         return std::monostate{};
     }
 
@@ -39,16 +63,33 @@ public:
     CallbackOrAccessOneWord CompileGetOneWord(
             bool two, unsigned opc1, Dynarmic::A32::CoprocReg CRn,
             Dynarmic::A32::CoprocReg CRm, unsigned opc2) override {
-        if (!two && opc1 == 0 && CRn == Dynarmic::A32::CoprocReg::C13 &&
-            CRm == Dynarmic::A32::CoprocReg::C0) {
-            if (opc2 == 3) return tpidruro_;  // TPIDRURO (Android Bionic TLS)
-            if (opc2 == 2) return tpidrurw_;  // TPIDRURW
+        if (!two && opc1 == 0) {
+            if (CRn == Dynarmic::A32::CoprocReg::C13 && CRm == Dynarmic::A32::CoprocReg::C0) {
+                if (opc2 == 3) return tpidruro_;  // TPIDRURO (Android Bionic TLS)
+                if (opc2 == 2) return tpidrurw_;  // TPIDRURW
+            }
+            // MIDR (Main ID Register)
+            if (CRn == Dynarmic::A32::CoprocReg::C0 && CRm == Dynarmic::A32::CoprocReg::C0 && opc2 == 0) {
+                return Callback{&ReadMidr, std::nullopt};
+            }
+            // PMCCNTR (Cycle Counter — probed by OpenSSL _armv7_tick!)
+            if (CRn == Dynarmic::A32::CoprocReg::C9 && CRm == Dynarmic::A32::CoprocReg::C13 && opc2 == 0) {
+                return Callback{&ReadCycleCounter, std::nullopt};
+            }
         }
+        LogWarn("CP15 unhandled MRC(two=%d opc1=%u CRn=%d CRm=%d opc2=%u)",
+                two ? 1 : 0, opc1, static_cast<int>(CRn), static_cast<int>(CRm), opc2);
         return std::monostate{};
     }
 
     CallbackOrAccessTwoWords CompileGetTwoWords(
-            bool /*two*/, unsigned /*opc*/, Dynarmic::A32::CoprocReg /*CRm*/) override {
+            bool two, unsigned opc, Dynarmic::A32::CoprocReg CRm) override {
+        // CNTPCT (opc=0, C14) / CNTVCT (opc=1, C14) 64-bit architectural timer
+        if (!two && CRm == Dynarmic::A32::CoprocReg::C14 && (opc == 0 || opc == 1)) {
+            return Callback{&ReadCycleCounter, std::nullopt};
+        }
+        LogWarn("CP15 unhandled MRRC(two=%d opc=%u CRm=%d)",
+                two ? 1 : 0, opc, static_cast<int>(CRm));
         return std::monostate{};
     }
 
@@ -65,9 +106,9 @@ public:
     }
 
 private:
-    static uint64_t NoOpWrite(void* /*user_arg*/, uint32_t /*arg0*/, uint32_t /*arg1*/) {
-        return 0;
-    }
+    static uint64_t NoOpWrite(void*, uint32_t, uint32_t) { return 0; }
+    static uint64_t ReadMidr(void*, uint32_t, uint32_t) { return 0x410FC075ull; }
+    static uint64_t ReadCycleCounter(void*, uint32_t, uint32_t) { return HostMonotonicTicks(); }
 
     uint32_t* tpidruro_;
     uint32_t* tpidrurw_;
@@ -166,8 +207,10 @@ public:
     }
 
     void InterpreterFallback(uint32_t pc, size_t num_instructions) override {
-        char buf[160];
-        snprintf(buf, sizeof(buf), "InterpreterFallback at PC=0x%08x (count=%zu)", pc, num_instructions);
+        uint32_t opcode = cpu_.memory_.IsMapped(pc) ? cpu_.memory_.Read32(pc) : 0;
+        char buf[192];
+        snprintf(buf, sizeof(buf), "InterpreterFallback at PC=0x%08x op=0x%08x (count=%zu)",
+                 pc, opcode, num_instructions);
         cpu_.HaltWithError(buf);
     }
 
@@ -202,11 +245,29 @@ public:
     }
 
     void ExceptionRaised(uint32_t pc, Dynarmic::A32::Exception exception) override {
+        uint32_t opcode = cpu_.memory_.IsMapped(pc) ? cpu_.memory_.Read32(pc) : 0;
+        uint32_t cpsr = slot_.jit ? slot_.jit->Cpsr() : 0;
         uint32_t lr = slot_.jit ? slot_.jit->Regs()[14] : 0;
         uint32_t sp = slot_.jit ? slot_.jit->Regs()[13] : 0;
-        char buf[192];
-        snprintf(buf, sizeof(buf), "Guest Exception %d at PC=0x%08x LR=0x%08x SP=0x%08x",
-                 static_cast<int>(exception), pc, lr, sp);
+
+        // Deliver SIGILL to guest handler if registered (e.g. OpenSSL OPENSSL_cpuid_setup!)
+        if (exception == Dynarmic::A32::Exception::UndefinedInstruction ||
+            exception == Dynarmic::A32::Exception::DecodeError ||
+            exception == Dynarmic::A32::Exception::UnpredictableInstruction) {
+            uint32_t sigill_fn = GuestCpu::GetGlobalSigIllHandler();
+            if (sigill_fn > 1u) {
+                LogInfo("Delivering SIGILL (ex=%d, PC=0x%08x op=0x%08x) to guest handler 0x%08x",
+                        static_cast<int>(exception), pc, opcode, sigill_fn);
+                cpu_.pending_sigill_handler_ = sigill_fn;
+                slot_.jit->HaltExecution(Dynarmic::HaltReason::UserDefined2);
+                return;
+            }
+        }
+
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+                 "Guest Exception %d at PC=0x%08x op=0x%08x CPSR=0x%08x(T=%u) LR=0x%08x SP=0x%08x",
+                 static_cast<int>(exception), pc, opcode, cpsr, (cpsr >> 5) & 1u, lr, sp);
         cpu_.HaltWithError(buf);
     }
 
@@ -256,7 +317,8 @@ GuestCpu::JitSlot* GuestCpu::AcquireSlot() {
                 cfg.callbacks = slots_[i].callbacks.get();
                 cfg.processor_id = (processor_id_base_ + i) % monitor_->GetProcessorCount();
                 cfg.global_monitor = monitor_.get();
-                cfg.arch_version = Dynarmic::A32::ArchVersion::v7;
+                // ArchVersion::v8 enables full ARMv7 + ARMv8-A32 instructions (SDIV/UDIV/AES/SHA/PMULL/VRINT)
+                cfg.arch_version = Dynarmic::A32::ArchVersion::v8;
                 cfg.page_table = &memory_.PageTable();
                 cfg.absolute_offset_page_table = false;
                 cfg.coprocessors[15] = cp15_;
@@ -292,18 +354,17 @@ GuestCallResult GuestCpu::CallGuestFunction(uint32_t fn_addr,
         return res;
     }
 
-    // Save outer active state so nested calls (e.g. qsort / pthread_once) restore cleanly
     JitSlot* prev_slot = active_slot_;
     uint32_t prev_sp = current_sp_;
     std::string prev_err = last_error_;
     bool prev_returned = returned_cleanly_;
 
-    // Reserve clean 8-byte aligned stack below caller's SP if nested
     uint32_t call_sp = prev_slot ? ((prev_slot->jit->Regs()[13] - 128u) & ~7u) : current_sp_;
     active_slot_ = slot;
     current_sp_ = call_sp;
     last_error_.clear();
     returned_cleanly_ = false;
+    pending_sigill_handler_ = 0;
 
     auto& jit = *slot->jit;
     jit.Reset();
@@ -320,23 +381,33 @@ GuestCallResult GuestCpu::CallGuestFunction(uint32_t fn_addr,
     regs[14] = GuestMemory::kReturnSentinelAddr;
     regs[15] = fn_addr & ~1u;
 
-    jit.Run();
+    while (true) {
+        jit.Run();
+        if (pending_sigill_handler_ != 0 && last_error_.empty() && !returned_cleanly_) {
+            uint32_t handler = pending_sigill_handler_;
+            pending_sigill_handler_ = 0;
+            jit.ClearHalt(Dynarmic::HaltReason::UserDefined2);
+            // Jump into guest SIGILL handler(int sig=4) — typically invokes siglongjmp()
+            jit.Regs()[0] = 4u;  // SIGILL
+            jit.Regs()[14] = GuestMemory::kReturnSentinelAddr;
+            jit.Regs()[15] = handler & ~1u;
+            jit.SetCpsr((handler & 1u) ? 0x00000030u : 0x00000010u);
+            continue;
+        }
+        break;
+    }
 
     res.r0 = jit.Regs()[0];
     res.r1 = jit.Regs()[1];
     res.ok = returned_cleanly_ && last_error_.empty();
     res.error = last_error_;
 
-    // Restore outer slot state
     slot->in_use = false;
     active_slot_ = prev_slot;
     current_sp_ = prev_sp;
-    if (prev_slot) {
-        // Propagate inner fatal error outward if needed
-        if (res.ok) {
-            last_error_ = prev_err;
-            returned_cleanly_ = prev_returned;
-        }
+    if (prev_slot && res.ok) {
+        last_error_ = prev_err;
+        returned_cleanly_ = prev_returned;
     }
     return res;
 }
