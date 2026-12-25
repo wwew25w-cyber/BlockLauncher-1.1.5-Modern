@@ -775,8 +775,6 @@ void JniBridge32::SetupEnv32Table() {
     });
     // 175..214: All primitive array New / GetElements / ReleaseElements / GetRegion / SetRegion
     auto register_prim_array = [&](uint32_t offset, auto new_fn, auto get_reg_fn, auto set_reg_fn, size_t elem_sz) {
-        using ElemT = typename std::remove_pointer<decltype(get_reg_fn)>::type;
-        (void)sizeof(ElemT);
         SetEnvSlot(175 + offset, "JNIEnv::NewPrimArray", [this, new_fn](GuestCpu& cpu) {
             JNIEnv* env = GetHostEnv();
             jobject a = env ? new_fn(env, static_cast<jsize>(cpu.Regs()[1])) : nullptr;
