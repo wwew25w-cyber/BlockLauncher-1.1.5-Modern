@@ -7,6 +7,10 @@
 
 #include "modscript_shared.h"
 
+#ifndef __NDK_FPABI__
+#define __NDK_FPABI__
+#endif
+
 static float (*bl_AMotionEvent_getAxisValue)(const AInputEvent* motion_event,
         int32_t axis, size_t pointer_index) __NDK_FPABI__;
 static void injectKeyEvent(int keycode, int pressed);

@@ -43,7 +43,7 @@ LOCAL_CFLAGS += -DCORKSCREW_HAVE_ARCH
 endif
 
 
-LOCAL_C_INCLUDES += $(LOCAL_PATH)/libcorkscrew
+LOCAL_C_INCLUDES += $(LOCAL_PATH)/libcorkscrew $(LOCAL_PATH)/compat_inc
 
 LOCAL_SHARED_LIBRARIES := tinysubstrate-bin
 
@@ -56,6 +56,7 @@ include $(CLEAR_VARS)
 LOCAL_MODULE    := mcpelauncher_lite
 LOCAL_SRC_FILES := nativepatch.c dobby.cpp marauders_map.c fmod_filesystem.cpp prepatch.cpp fakeassets.cpp
 LOCAL_LDLIBS := -L$(LOCAL_PATH)/$(TARGET_ARCH_ABI) -llog -landroid -lfmod -Wl,-soname,libmcpelauncher.so
+LOCAL_C_INCLUDES += $(LOCAL_PATH)/compat_inc
 LOCAL_SHARED_LIBRARIES := tinysubstrate-bin
 LOCAL_CFLAGS += -DMCPELAUNCHER_LITE
 
