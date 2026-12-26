@@ -367,6 +367,10 @@ public class ScriptManager {
 		});
 		nativeNewLevelCallbackStarted();
 
+		if (androidContext != null) {
+			net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(androidContext,
+					"ScriptManager: firing newLevel() for " + scripts.size() + " script(s)");
+		}
 		callScriptMethod("newLevel", hasLevel);
 		if (MainActivity.currentMainActivity != null) {
 			MainActivity main = MainActivity.currentMainActivity.get();

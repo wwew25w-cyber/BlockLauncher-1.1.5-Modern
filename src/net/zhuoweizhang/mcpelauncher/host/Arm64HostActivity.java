@@ -6,10 +6,13 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Process;
+import android.provider.Settings;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -35,11 +38,13 @@ import java.util.Set;
 public class Arm64HostActivity extends Activity {
 
     private static final int REQUEST_PICK_MCPE_APK = 7101;
+    private static final int REQUEST_STORAGE_PERM = 7102;
 
     private TextView statusLine;
     private TextView logConsole;
     private ScrollView logScroll;
     private CheckBox chkSafeMode;
+    private Button btnStoragePerm;
     private Button btnLaunchMcpe;
     private Button btnManageScripts;
     private Button btnManagePatches;
@@ -59,6 +64,7 @@ public class Arm64HostActivity extends Activity {
         logConsole = (TextView) findViewById(R.id.host_log_console);
         logScroll = (ScrollView) findViewById(R.id.host_log_scroll);
         chkSafeMode = (CheckBox) findViewById(R.id.chk_host_safe_mode);
+        btnStoragePerm = (Button) findViewById(R.id.btn_host_storage_perm);
         btnLaunchMcpe = (Button) findViewById(R.id.btn_host_launch_mcpe);
         btnManageScripts = (Button) findViewById(R.id.btn_host_manage_scripts);
         btnManagePatches = (Button) findViewById(R.id.btn_host_manage_patches);
@@ -82,6 +88,7 @@ public class Arm64HostActivity extends Activity {
 
         HostLogManager.appendJavaLog(this, "Arm64HostActivity (Stage 5) started. libblhost loaded="
                 + NativeHostBridge.isLoaded()
+                + " storageAccess=" + hasAllFilesAccess()
                 + (NativeHostBridge.isLoaded() ? "" : " err=" + NativeHostBridge.getLoadError()));
 
         refreshStatusAndConsole();
@@ -94,6 +101,35 @@ public class Arm64HostActivity extends Activity {
             chkSafeMode.setChecked(Utils.getPrefs(0).getBoolean("zz_safe_mode", false));
         }
         refreshStatusAndConsole();
+    }
+
+    private boolean hasAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            return Environment.isExternalStorageManager();
+        }
+        return checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public void onRequestStoragePermClick(View v) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                intent.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(intent);
+            } catch (Exception e) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                } catch (Exception e2) {
+                    Toast.makeText(this, "Откройте настройки вручную: Разрешения -> Файлы", Toast.LENGTH_LONG).show();
+                }
+            }
+        } else {
+            requestPermissions(new String[]{
+                    android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+            }, REQUEST_STORAGE_PERM);
+        }
     }
 
     private void refreshStatusAndConsole() {
@@ -112,12 +148,18 @@ public class Arm64HostActivity extends Activity {
         int scriptCount = scripts != null ? scripts.size() : 0;
         int patchCount = patches != null ? patches.size() : 0;
         boolean safeMode = Utils.getPrefs(0).getBoolean("zz_safe_mode", false);
+        boolean hasStorage = hasAllFilesAccess();
+
+        if (btnStoragePerm != null) {
+            btnStoragePerm.setVisibility(hasStorage ? View.GONE : View.VISIBLE);
+        }
 
         String hostStatus = NativeHostBridge.isLoaded() ? "libblhost: OK (arm64)" : "libblhost: ОШИБКА";
         statusLine.setText(Build.MODEL + " | " + (Process.is64Bit() ? "arm64" : "arm32")
                 + " | " + hostStatus
                 + "\n" + apkStatus
                 + " | Скрипты: " + scriptCount + " | Патчи: " + patchCount
+                + " | /sdcard: " + (hasStorage ? "OK" : "нет")
                 + (safeMode ? " [SAFE MODE]" : ""));
 
         String report = HostLogManager.buildFullReport(this, "");
@@ -201,9 +243,19 @@ public class Arm64HostActivity extends Activity {
             if (!scriptsDir.exists()) scriptsDir.mkdirs();
             File demo = new File(scriptsDir, "bl_arm64_test.js");
             String js = "// BlockLauncher 1.1.5 ARM64 Test Script\n"
+                    + "var blWelcomeTicks = -1;\n"
                     + "function newLevel() {\n"
-                    + "    clientMessage(\"\\u00a7a[BlockLauncher ARM64] ModPE JS работает!\");\n"
-                    + "    clientMessage(\"\\u00a7eТапни по блоку или напиши /sword в чате\");\n"
+                    + "    blWelcomeTicks = 30;\n"
+                    + "}\n"
+                    + "function modTick() {\n"
+                    + "    if (blWelcomeTicks > 0) {\n"
+                    + "        blWelcomeTicks--;\n"
+                    + "    } else if (blWelcomeTicks == 0) {\n"
+                    + "        blWelcomeTicks = -1;\n"
+                    + "        clientMessage(\"\\u00a7a[BlockLauncher ARM64] ModPE JS работает!\");\n"
+                    + "        clientMessage(\"\\u00a7eТапни по блоку или напиши /sword в чате\");\n"
+                    + "        ModPE.showTipMessage(\"\\u00a7a[BlockLauncher ARM64] ModPE JS работает!\");\n"
+                    + "    }\n"
                     + "}\n"
                     + "function useItem(x, y, z, itemId, blockId, side) {\n"
                     + "    ModPE.showTipMessage(\"\\u00a7bБлок ID=\" + blockId + \" (\" + x + \",\" + y + \",\" + z + \")\");\n"
