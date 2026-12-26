@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <cstring>
 #include <sys/mman.h>
+#include <unistd.h>
 
 namespace blhost {
 
@@ -25,15 +26,24 @@ GuestMemory::GuestMemory()
     : page_table_(std::make_unique<std::array<uint8_t*, kNumPages>>()) {
     page_table_->fill(nullptr);
 
+    long sys_page = sysconf(_SC_PAGESIZE);
+    if (sys_page >= static_cast<long>(kPageSize) &&
+        (static_cast<size_t>(sys_page) & (static_cast<size_t>(sys_page) - 1u)) == 0) {
+        host_page_size_ = static_cast<size_t>(sys_page);
+    } else {
+        host_page_size_ = kPageSize;
+    }
+
     // Reserve a single contiguous 1.25 GiB virtual arena so every multi-page guest buffer
     // (GLESv2 textures, VBOs, client vertex arrays, AAsset_getBuffer) is contiguous in host RAM!
     void* arena = mmap(nullptr, kArenaReserveSize, PROT_NONE,
                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (arena != MAP_FAILED) {
         arena_base_ = static_cast<uint8_t*>(arena);
-        LogInfo("Reserved contiguous 1.25 GiB guest arena at %p", arena);
+        LogInfo("Reserved contiguous 1.25 GiB guest arena at %p (host page=%zu B)", arena, host_page_size_);
     } else {
-        LogWarn("Contiguous arena reserve failed (%s), falling back to chunked mmap", strerror(errno));
+        LogWarn("Contiguous arena reserve failed (%s), falling back to chunked mmap (host page=%zu B)",
+                strerror(errno), host_page_size_);
     }
 
     // Map runtime control region (return sentinel + Bionic TLS + errno)
@@ -216,21 +226,28 @@ bool GuestMemory::MapRegionLocked(uint32_t vaddr, size_t size) {
         uint8_t* base = nullptr;
         if (arena_base_ != nullptr && run_guest_start + run_bytes <= kArenaReserveSize) {
             base = arena_base_ + run_guest_start;
-            if (mprotect(base, run_bytes, PROT_READ | PROT_WRITE) != 0) {
-                LogError("mprotect failed for guest 0x%08x (%zu bytes): %s",
-                         static_cast<uint32_t>(run_guest_start), run_bytes, strerror(errno));
+            const uintptr_t raw_start = reinterpret_cast<uintptr_t>(base);
+            const uintptr_t prot_start = raw_start & ~(host_page_size_ - 1u);
+            const uintptr_t raw_end = raw_start + run_bytes;
+            const uintptr_t prot_end = (raw_end + host_page_size_ - 1u) & ~(host_page_size_ - 1u);
+            if (mprotect(reinterpret_cast<void*>(prot_start), prot_end - prot_start,
+                         PROT_READ | PROT_WRITE) != 0) {
+                LogError("mprotect failed for guest 0x%08x (%zu bytes, host_page=%zu): %s",
+                         static_cast<uint32_t>(run_guest_start), run_bytes, host_page_size_,
+                         strerror(errno));
                 return false;
             }
         } else {
-            void* host = mmap(nullptr, run_bytes, PROT_READ | PROT_WRITE,
+            const size_t alloc_bytes = AlignUpSize(run_bytes, host_page_size_);
+            void* host = mmap(nullptr, alloc_bytes, PROT_READ | PROT_WRITE,
                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             if (host == MAP_FAILED) {
                 LogError("mmap failed for guest 0x%08x (%zu bytes): %s",
-                         static_cast<uint32_t>(run_guest_start), run_bytes, strerror(errno));
+                         static_cast<uint32_t>(run_guest_start), alloc_bytes, strerror(errno));
                 return false;
             }
             base = static_cast<uint8_t*>(host);
-            chunks_.push_back(MmapChunk{host, run_bytes, static_cast<uint32_t>(run_guest_start)});
+            chunks_.push_back(MmapChunk{host, alloc_bytes, static_cast<uint32_t>(run_guest_start)});
         }
 
         for (uint32_t i = 0; i < run_pages; ++i) {

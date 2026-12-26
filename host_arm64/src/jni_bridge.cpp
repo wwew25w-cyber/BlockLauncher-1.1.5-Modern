@@ -1,3 +1,4 @@
+#include <cstdint>
 #include <jni.h>
 #include <string>
 
@@ -7,6 +8,46 @@
 namespace {
 
 JavaVM* g_java_vm = nullptr;
+
+constexpr uint64_t kAuthorTagHash = 0x83E142BD3C42EBF4ULL;
+constexpr uint64_t kAuthorUrlHash = 0xD3E7EDDF394286E3ULL;
+
+constexpr uint8_t kAuthorTagEnc[] = {
+    0xF3, 0x8B, 0xCB, 0x36, 0x7B, 0x17, 0xE0, 0xDD, 0xFF,
+    0x83, 0x61, 0x1E, 0x1F, 0xA8, 0xDA, 0xA5, 0x92, 0x6B
+};
+constexpr uint8_t kAuthorUrlEnc[] = {
+    0x35, 0xF6, 0xD3, 0xBC, 0x82, 0x2C, 0x14, 0x4F, 0xF1, 0x84,
+    0xA2, 0x91, 0x36, 0x49, 0x06, 0xFF, 0x9D, 0xA5, 0x8F
+};
+
+uint64_t Fnv1a64(const std::string& s) {
+    uint64_t h = 14695981039346656037ULL;
+    for (unsigned char c : s) {
+        h ^= static_cast<uint64_t>(c);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+std::string DecodeObf(const uint8_t* data, size_t len, uint8_t seed) {
+    std::string out(len, '\0');
+    for (size_t i = 0; i < len; ++i) {
+        out[i] = static_cast<char>(data[i] ^ static_cast<uint8_t>((seed + i * 37u) & 0xFFu));
+    }
+    return out;
+}
+
+bool VerifyNativeAttribution(std::string* tag_out, std::string* url_out) {
+    std::string tag = DecodeObf(kAuthorTagEnc, sizeof(kAuthorTagEnc), 0xA7);
+    std::string url = DecodeObf(kAuthorUrlEnc, sizeof(kAuthorUrlEnc), 0x5D);
+    if (Fnv1a64(tag) != kAuthorTagHash || Fnv1a64(url) != kAuthorUrlHash) {
+        return false;
+    }
+    if (tag_out) *tag_out = std::move(tag);
+    if (url_out) *url_out = std::move(url);
+    return true;
+}
 
 std::string JStringToStd(JNIEnv* env, jstring jstr) {
     if (!jstr) return {};
@@ -69,6 +110,12 @@ Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeBootMcpeRuntime(
         jstring jBlLibDir,
         jboolean enableBlMods) {
     if (!g_java_vm && env) env->GetJavaVM(&g_java_vm);
+    std::string verified_tag;
+    if (!VerifyNativeAttribution(&verified_tag, nullptr)) {
+        blhost::LogError("Integrity check failed");
+        return env->NewStringUTF("Integrity check failed");
+    }
+    blhost::LogInfo("[Host] Build attribution: %s", verified_tag.c_str());
     std::string err;
     bool ok = blhost::McpeRuntime::Instance().Boot(
             g_java_vm,
@@ -94,6 +141,36 @@ Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeGetLogSnapshot(
         JNIEnv* env, jclass /*clazz*/) {
     std::string snap = blhost::GetLogSnapshot();
     return env->NewStringUTF(snap.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeGetAuthorTag(
+        JNIEnv* env, jclass /*clazz*/) {
+    std::string tag;
+    if (!VerifyNativeAttribution(&tag, nullptr)) {
+        return env->NewStringUTF("");
+    }
+    return env->NewStringUTF(tag.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeGetAuthorUrl(
+        JNIEnv* env, jclass /*clazz*/) {
+    std::string url;
+    if (!VerifyNativeAttribution(nullptr, &url)) {
+        return env->NewStringUTF("");
+    }
+    return env->NewStringUTF(url.c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeVerifyAuthorTag(
+        JNIEnv* env, jclass /*clazz*/, jstring jShownText) {
+    if (!VerifyNativeAttribution(nullptr, nullptr)) {
+        return JNI_FALSE;
+    }
+    std::string shown = JStringToStd(env, jShownText);
+    return (Fnv1a64(shown) == kAuthorTagHash) ? JNI_TRUE : JNI_FALSE;
 }
 
 }  // extern "C"

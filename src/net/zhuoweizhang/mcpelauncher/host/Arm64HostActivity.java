@@ -40,6 +40,7 @@ public class Arm64HostActivity extends Activity {
     private static final int REQUEST_PICK_MCPE_APK = 7101;
     private static final int REQUEST_STORAGE_PERM = 7102;
 
+    private TextView authorTag;
     private TextView statusLine;
     private TextView logConsole;
     private ScrollView logScroll;
@@ -60,6 +61,7 @@ public class Arm64HostActivity extends Activity {
         HostLogManager.installUncaughtExceptionHandler(this);
 
         setContentView(R.layout.arm64_host);
+        authorTag = (TextView) findViewById(R.id.host_author_tag);
         statusLine = (TextView) findViewById(R.id.host_status_line);
         logConsole = (TextView) findViewById(R.id.host_log_console);
         logScroll = (ScrollView) findViewById(R.id.host_log_scroll);
@@ -73,6 +75,7 @@ public class Arm64HostActivity extends Activity {
 
         File logDir = HostLogManager.getLogDir(this);
         NativeHostBridge.initSafe(logDir.getAbsolutePath());
+        bindAuthorTag();
 
         McpeApkManager.ensureBlArm32Extracted(this);
 
@@ -86,7 +89,7 @@ public class Arm64HostActivity extends Activity {
             }
         });
 
-        HostLogManager.appendJavaLog(this, "Arm64HostActivity (Stage 5) started. libblhost loaded="
+        HostLogManager.appendJavaLog(this, "Arm64HostActivity started. libblhost loaded="
                 + NativeHostBridge.isLoaded()
                 + " storageAccess=" + hasAllFilesAccess()
                 + (NativeHostBridge.isLoaded() ? "" : " err=" + NativeHostBridge.getLoadError()));
@@ -94,9 +97,31 @@ public class Arm64HostActivity extends Activity {
         refreshStatusAndConsole();
     }
 
+    private void bindAuthorTag() {
+        if (authorTag == null) return;
+        final String tag = NativeHostBridge.getAuthorTagSafe();
+        final String url = NativeHostBridge.getAuthorUrlSafe();
+        if (tag != null && !tag.isEmpty()) {
+            authorTag.setText(tag);
+            authorTag.setVisibility(View.VISIBLE);
+            authorTag.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (url != null && !url.isEmpty()) {
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            });
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        bindAuthorTag();
         if (chkSafeMode != null) {
             chkSafeMode.setChecked(Utils.getPrefs(0).getBoolean("zz_safe_mode", false));
         }
@@ -179,6 +204,12 @@ public class Arm64HostActivity extends Activity {
         }
         if (!NativeHostBridge.isLoaded()) {
             Toast.makeText(this, "libblhost.so не загружен!", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (authorTag == null || authorTag.getVisibility() != View.VISIBLE
+                || !NativeHostBridge.verifyAuthorTagSafe(String.valueOf(authorTag.getText()))) {
+            bindAuthorTag();
+            Toast.makeText(this, "Ошибка проверки целостности приложения!", Toast.LENGTH_LONG).show();
             return;
         }
         setButtonsEnabled(false);

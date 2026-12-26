@@ -60,3 +60,7 @@ target_compile_options(blhost PRIVATE
     -Wextra
     -Wno-unused-parameter
 )
+
+target_link_options(blhost PRIVATE
+    -Wl,-z,max-page-size=16384
+)

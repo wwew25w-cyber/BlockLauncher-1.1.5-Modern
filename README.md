@@ -1,75 +1,95 @@
-# BlockLauncher: a custom Minecraft PE launcher for Android
+# BlockLauncher 1.1.5 Modern (ARM64 Host)
 
-BlockLauncher is a custom Minecraft PE launcher that wraps around Minecraft PE and provides texture pack and patch loading support.
+> **Запуск оригинального 32-битного Minecraft: Pocket Edition 1.1.5 и BlockLauncher (ModPE `.js` скрипты + `.ptpatch` патчи) на современных 64-битных Android-смартфонах (ARM64-only, Android 8–17) — без root и без виртуальных машин.**
+>
+> **Run original 32-bit Minecraft: Pocket Edition 1.1.5 and BlockLauncher (ModPE `.js` scripts + `.ptpatch` patches) natively on modern 64-bit-only ARM64 Android devices (Android 8–17) — no root, no VM.**
 
-Just choose Options on the main screen, then select a texture pack. It is that easy!
+---
 
-This program loads libminecraftpe.so from the currently installed copy of Minecraft PE, so it should be compatible with the mod patching features of PocketTool and QuickPatch.
+**Автор / Author:** wwew — Telegram: **[@wew0wx](https://t.me/wew0wx)** (`@wew0wx | wwew`)
 
-There is a 3-PTPatch limitation on this free version.
+---
 
-Download from the Forums thread.
+## Как это работает / How It Works
 
-This program uses aFileChooser by Paul Burke. See https://github.com/zhuowei/aFileChooser for licensing information.
+Современные смартфоны (Snapdragon 8 Gen 3 / 8 Elite, Dimensity 9300–9500, Pixel 7–10 и др.) аппаратно убрали поддержку 32-битных `armeabi-v7a` приложений (`32-bit ABIs: []`), поэтому оригинальные MCPE 1.1.5 и BlockLauncher на них просто не устанавливаются.
 
-This program contains code from Snowbound\'s PTPatchTool, licensed under the Eclipse Public License.
+**BlockLauncher 1.1.5 Modern** решает эту проблему внутри одного нативного 64-битного APK (`arm64-v8a`) через встроенный user-space транслятор:
 
-The demonstration texture pack, RepetiCraft, is made by Theevilpplz and used with permission.
+- **ARM32 → ARM64 JIT ([Dynarmic](https://github.com/azahar-emu/dynarmic)):** компилирует машинный код ARMv7 / Thumb-2 в нативный код ARM64 прямо на лету.
+- **Свой ELF32-загрузчик:** загружает в 32-битную виртуальную память оригинальные `libfmod.so`, `libminecraftpe.so` (38 МБ, 147 561 релокация, 2 046 C++-конструкторов) и 32-битный стек BlockLauncher (`libgnustl_shared.so`, `libmcpelauncher_tinysubstrate.so`, `libmcpelauncher.so`).
+- **Прямой проброс железа (Thunking):** OpenGL ES / EGL (видеочип телефона), FMOD / AudioTrack (звук), `libandroid` / ALooper / AInputQueue / AAssetManager (ввод и ресурсы) и POSIX / LevelDB (сохранение миров) работают напрямую на хосте — игра идёт плавно (~100–120 FPS).
+- **Двусторонний 64↔32 JNI-мост:** 200+ автогенерированных трамплинов связывают 64-битную Java (ART, Android 11–17, Rhino JS) с 32-битным C++ кодом MCPE и BlockLauncher.
+- **Поддержка 4 КБ и 16 КБ страниц памяти:** совместимо как с классическими ядрами (4 KiB), так и с новыми Android 15–17 устройствами с 16 KiB страницами (Pixel 9/10 и др.).
 
-This program contains a version of Saurik's Cydia Substrate: source at https://drive.google.com/file/d/0B50ApLKOyu8bX3VnRmYzNUcxT0U/edit?usp=sharing
+---
 
-This program uses the libsuperuser library by Chainfire.
+## Возможности / Features
 
-This program uses the Rhino JavaScript interpreter.
+- Полноценный **Minecraft PE 1.1.5** (3D-графика, звук, миры LevelDB, ввод текста / клавиатура Android 11–17).
+- **ModPE скрипты (`.js`, `.modpkg`)** на движке Rhino (`newLevel`, `modTick`, `useItem`, `procCmd`, `attackHook`, `Entity`, `Player`, `Level`, `ModPE` и др.).
+- **Патчи `.ptpatch`** без лимита на 3 патча + встроенный **TinySubstrate** (`MSHookFunction`, расширение ID предметов до 4096).
+- **Безопасный режим (Safe Mode)** — запуск чистой MCPE 1.1.5 без модов одной галочкой.
+- **Импорт APK через системный проводник (SAF)** — не требует root и установки отдельного пакета `com.mojang.minecraftpe`.
+- **Доступ к `/sdcard` (All Files Access)** одной кнопкой для скриптов, читающих конфиги и ресурсы с памяти телефона.
+- **Встроенная диагностика («Скопировать лог»)** — сохраняет нативные и Java-логи для быстрой отладки на любых устройствах.
 
-## Building
+---
 
-1.  Download Android NDK and extract it somewhere with NO SPACES. Personally I would put it in:   C:/
-2.  Download Android SDK and extract it somewhere with NO SPACES. Personally I would put it in:   C:/
-     Also, open SDK Manager and install API 10 and API 17
-3.  Download Apache ANT and extract it somewhere with NO SPACES. Personally I would put it in:    C:/
-4.  Setup Environment variables by pressing START, right clicking on Computer, then clicking "Advanced system settings" on 		the left side
-5.  Under "User variables" add "ANT_HOME" and the value is wherever you saved Apache ANT to. Also in "User variables",  
-     add a variable called "Path" (if it's not already there). Add to it ";%ANT_HOME%/bin"
-6.  Under "System variables" add ANDROID_NDK" and set the value to your ndk path. Then create a ANDROID_SDK system
-	 variable and set the value to your sdk path. Also add ";" + you sdk path to the SYSTEM VARIABLE'S "Path"(Not the user variable "Path" made above)
-7.  Download these repositories:<pre>
-			`git clone git@github.com:zhuowei/aFileChooser.git`
- 			`git clone git@github.com:zhuowei/BlockLauncher-app.git`
- 			`git clone https://github.com/Chainfire/libsuperuser.git`</pre>
-8.  You'll also be needing a MCPELauncher source folder with some changes that you'll be testing. I'll assume you're a
-	 BlockLauncher developer and have this already.
-9.  Extract all of these to the same directory. Personally I would put them all in a folder named "BLBUILD" in your 
-     Desktop. I'm going to assume you did this.
-10. Modify all folders in this way:
-			Delete the "-master" in the names of:
-				"MCPELauncher-app"
-				"libsuperuser"
-			Delete the "-prefragments" in the name of:
-				"aFileChooser"
-			Ensure the name of your BlockLauncher build is:
-				"MCPELauncher"
-11.  Edit your directories for each folder like this:
-			MCPELauncher:
-				<desktop>/BLBUILD/MCPELauncher/(files)
-			MCPELauncher-app:
-				<desktop>/BLBUILD/MCPELauncher-app/(files)
-			libsuperuser:
-				<desktop>/BLBUILD/libsuperuser/libsuperuser/(files)
-			aFileChooser:
-				<desktop>/BLBUILD/aFileChooser/aFileChooser/(files)
-12.  Edit MCPELauncher/local.properties to point to your sdk
-13.  Open your cmd prompt: Type in `cd <desktop>/BLBUILD/MCPELauncher`
-	   Now type: `ndk-build` This should compile all of BlockLauncher's native code
-14.  Type `cd <desktop>/BLBUILD/libsuperuser` then type `android update lib-project -p libsuperuser -t 1`
-      Type `cd <desktop>/BLBUILD/aFileChooser` then type `android update lib-project -p aFileChooser -t 1`
-      Type `cd <desktop>/BLBUILD` then type `android update project -p MCPELauncher-app -t 1`
-      Type `cd <desktop>/BLBUILD` then type `android update project -p <desktop>\BLBUILD\MCPELauncher`
-15.  Edit project.properties in this way:
-			MCPELauncher: Ensure  target=10
-			aFileChooser: Ensure  target=10
-			libsuperuser: Ensure  target=10
-			MCPELauncher-app: Ensure  target=17
-16.  Type `cd <desktop>/BLBUILD/MCPELauncher-app` then type `ant clean debug`
+## Установка и запуск / Installation
 
-17.  The build apk is MCPELauncher-app/bin/MCPELauncherApp-debug.apk
+> **Важно / Legal Notice:** Этот репозиторий **не содержит** APK-файл или ресурсы Minecraft: Pocket Edition (собственность Mojang / Microsoft). Вы должны предоставить собственный легальный APK **MCPE 1.1.5.x (`armeabi-v7a`)**.
+
+1. Скачайте последний APK со страницы **[Releases](../../releases)** (или из артефактов вкладки **Actions**).
+2. Установите **BlockLauncher 1.1.5 Modern** на смартфон (Android 8.0+, `arm64-v8a`).
+3. Нажмите **«Выбрать APK 1.1.5»** и укажите ваш файл `Minecraft PE 1.1.5 (armeabi-v7a).apk` — лаунчер сам распакует нужные библиотеки во внутреннее хранилище.
+4. *(По желанию, для скриптов с доступом к `/sdcard`)* Нажмите **«Выдать доступ к файлам (/sdcard)»** и разрешите доступ.
+5. *(По желанию)* Добавьте свои скрипты в **«Скрипты ModPE (.js)»** или нажмите **«+ Тест-скрипт ModPE»** для проверки (в мире напишите `/sword` в чат или тапните по блоку).
+6. Нажмите **«Запустить BlockLauncher (MCPE 1.1.5)»**!
+
+---
+
+## Совместимость / Compatibility
+
+| Параметр | Статус |
+|---|---|
+| Архитектура | `arm64-v8a` (включая чистые 64-bit-only устройства без `armeabi-v7a`) |
+| Версия Android | Android 8.0 – 17 (API 26 – 37) |
+| Размер страниц ядра | 4 KiB и 16 KiB (включая Pixel 9/10 и новые Android 15–17) |
+| Проверено вживую | **vivo X300** (`V2515`, Dimensity / `k6993v1_64`, **Android 17 API 37**, `32-bit ABIs: []`) |
+| Версия игры | Minecraft: Pocket Edition **1.1.5.0 / 1.1.5.1 (`armeabi-v7a`)** |
+
+> **Примечание для GrapheneOS / кастомных прошивок:** для работы JIT-транслятора (`mmap(RWX)`) включите *Exploit protection compatibility mode* в настройках приложения.
+>
+> **Примечание по ModPE-скриптам:** движок Rhino в BlockLauncher использует **ES5 JavaScript** (`var`, `function()`). Скрипты с синтаксисом ES6+ (`let`, `const`, стрелочные функции `=>`, шаблонные строки) нужно переписать в ES5.
+
+---
+
+## Нашли баг на своём устройстве? / Reporting Issues
+
+Нажмите в главном окне лаунчера кнопку **«Скопировать лог»** и отправьте его:
+- в **[GitHub Issues](../../issues)**, или
+- в Telegram: **[@wew0wx](https://t.me/wew0wx)** (`@wew0wx | wwew`).
+
+---
+
+## Сборка из исходников / Building from Source
+
+Полная автоматическая сборка настроена в [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml):
+1. **32-битный гостевой стек BlockLauncher** (`assets/bl_arm32/*.so`) собирается через Android NDK r16b скриптом `scripts/build_native.sh`.
+2. **64-битный хост + Dynarmic A32 JIT** (`jniLibs/arm64-v8a/libblhost.so`) собирается через современный Android NDK (r25+, C++20, `-Wl,-z,max-page-size=16384`) скриптом `scripts/build_host_arm64.sh`.
+3. **APK** собирается через Gradle 8.7 (`gradle assembleDebug`) с постоянным ключом подписи для бесшовных обновлений поверх старых версий.
+
+При добавлении новых `native`-методов в `ScriptManager.java` перегенерируйте 64→32 трамплины командой:
+```bash
+python3 host_arm64/tools/gen_bl_jni_trampolines.py
+```
+
+---
+
+## Благодарности / Credits
+
+- **wwew ([@wew0wx](https://t.me/wew0wx))** — инициатор, тестирование и выпуск **BlockLauncher 1.1.5 Modern (ARM64)**.
+- **[zhuowei / MCPELauncher](https://github.com/zhuowei/MCPELauncher)** — оригинальный код BlockLauncher.
+- **[azahar-emu / dynarmic](https://github.com/azahar-emu/dynarmic)** — ARM32 → ARM64 JIT-рекомпилятор Dynarmic.
+- **Mozilla Rhino**, **aFileChooser** (Paul Burke), **PTPatchTool** (Snowbound), **Cydia Substrate / TinySubstrate**.

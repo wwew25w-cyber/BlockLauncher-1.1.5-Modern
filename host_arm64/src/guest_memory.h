@@ -157,6 +157,7 @@ private:
     void InitBionicDataTables();
     void InitTlsBlock(uint32_t tls_addr, uint32_t thread_id_val);
 
+    size_t host_page_size_ = kPageSize;
     uint8_t* arena_base_ = nullptr;
     std::unique_ptr<std::array<uint8_t*, kNumPages>> page_table_;
     std::vector<MmapChunk> chunks_;

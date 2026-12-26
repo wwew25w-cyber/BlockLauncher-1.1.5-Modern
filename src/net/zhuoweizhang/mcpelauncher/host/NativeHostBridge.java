@@ -112,6 +112,33 @@ public final class NativeHostBridge {
         }
     }
 
+    public static String getAuthorTagSafe() {
+        if (!loaded) return "";
+        try {
+            return nativeGetAuthorTag();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    public static String getAuthorUrlSafe() {
+        if (!loaded) return "";
+        try {
+            return nativeGetAuthorUrl();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    public static boolean verifyAuthorTagSafe(String shownText) {
+        if (!loaded || shownText == null) return false;
+        try {
+            return nativeVerifyAuthorTag(shownText);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private static native void nativeInit(String logDir);
     private static native String nativeRunSelfTest(String mcpeLibDir);
     private static native String nativeRunStage2Test(String mcpeLibDir, String blArm32Dir);
@@ -124,4 +151,7 @@ public final class NativeHostBridge {
                                                        boolean enableBlMods);
     private static native boolean nativeIsBlLoaded();
     private static native String nativeGetLogSnapshot();
+    private static native String nativeGetAuthorTag();
+    private static native String nativeGetAuthorUrl();
+    private static native boolean nativeVerifyAuthorTag(String shownText);
 }
