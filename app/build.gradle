@@ -10,8 +10,8 @@ android {
         applicationId "com.wew.client.mcpe115"
         minSdk 26
         targetSdk 33
-        versionCode 20004
-        versionName "WEW-1.0-stage2.1"
+        versionCode 20005
+        versionName "WEW-1.0-stage3"
 
         ndk {
             abiFilters 'arm64-v8a'

@@ -11,6 +11,7 @@
 #include <android/native_activity.h>
 #include <android/native_window.h>
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -23,10 +24,10 @@ namespace blhost {
 
 /**
  * Bridges all 41 libandroid NDK functions imported by MCPE 1.1.5:
- * - AAssetManager / AAsset / AAssetDir (backed by ApkAssetReader + host fallback)
+ * - AAssetManager / AAsset / AAssetDir (backed by ApkAssetReader + host fallback + WEW UI overlay)
  * - AConfiguration
  * - ALooper
- * - AInputQueue / AInputEvent / AKeyEvent / AMotionEvent
+ * - AInputQueue / AInputEvent / AKeyEvent / AMotionEvent (with Anti-Jump touch guard)
  * - ANativeWindow / ANativeActivity
  */
 class AndroidBridge {
@@ -46,11 +47,13 @@ public:
     void SetHostActivity(ANativeActivity* activity64, uint32_t activity32_addr);
     ANativeActivity* HostActivity() const { return host_activity_; }
 
-    // WEW CLIENT native telemetry & synthetic input injection
+    // WEW CLIENT native telemetry, synthetic input, UI override & Anti-Jump camera guard
     int LiveCps() const;
     int PeakCps() const;
     void ResetPeakCps();
     void QueueSyntheticKey(int32_t key_code, bool down);
+    void SetWewMcpeUiEnabled(bool enabled) { wew_ui_enabled_.store(enabled, std::memory_order_relaxed); }
+    void SetCameraAntiJumpEnabled(bool enabled) { anti_jump_enabled_.store(enabled, std::memory_order_relaxed); }
 
     // 32-bit handle wrapping/unwrapping shared with EglGlesBridge and McpeRuntime
     uint32_t WrapWindow(ANativeWindow* win);
@@ -100,9 +103,25 @@ private:
         int32_t action = 0;
     };
 
+    struct TouchPointerState {
+        float x = 0.0f;
+        float y = 0.0f;
+        int64_t ts_ms = 0;
+        int consecutive_spikes = 0;
+        bool active = false;
+    };
+
+    struct SanitizedCoord {
+        float x = 0.0f;
+        float y = 0.0f;
+        bool overridden = false;
+    };
+
     static int HostLooperCallback(int fd, int events, void* raw_ctx);
     void RecordTapNow();
     bool FindSyntheticEvent(uint32_t handle, SyntheticKey* out) const;
+    void ProcessMotionForAntiJump(uint32_t ev_handle, AInputEvent* ev);
+    bool LookupSanitizedCoord(uint32_t ev_handle, size_t idx, float* out_x, float* out_y) const;
 
     GuestMemory& memory_;
     ThunkRegistry& thunks_;
@@ -139,7 +158,7 @@ private:
     std::unordered_map<uint32_t, AAssetManager*> asset_mgrs_;
     std::vector<std::unique_ptr<LooperCbCtx>> looper_cbs_;
 
-    // Live CPS & synthetic key injection state
+    // Live CPS, synthetic key injection & Anti-Jump camera filter state
     mutable std::mutex telemetry_mutex_;
     mutable std::deque<int64_t> tap_times_ms_;
     int peak_cps_ = 0;
@@ -148,6 +167,11 @@ private:
     uint32_t input_guest_data_ = 0;
     std::deque<SyntheticKey> synth_keys_;
     std::unordered_map<uint32_t, SyntheticKey> active_synth_events_;
+    std::unordered_map<int32_t, TouchPointerState> touch_pointers_;
+    std::unordered_map<uint32_t, std::vector<SanitizedCoord>> sanitized_events_;
+
+    std::atomic<bool> wew_ui_enabled_{true};
+    std::atomic<bool> anti_jump_enabled_{true};
 };
 
 }  // namespace blhost

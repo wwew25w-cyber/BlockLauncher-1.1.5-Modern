@@ -465,18 +465,18 @@ bool McpeRuntime::Boot(JavaVM* vm64,
     }
     {
         static const char* const kNeedles[] = {
-            "bobHurt", "getGamma", "NightVision", "renderFire",
-            "getTimeOfDay", "getRainLevel", "getLightningLevel", "_getOverlayColor"
+            "bobHurt", "getGamma", "NightVision", "ScreenEffect", "OnFire", "FireRenderer",
+            "getTimeOfDay", "getRainLevel", "getLightningLevel"
         };
         int found = 0;
         for (const auto& kv : mcpe_mod_->exports) {
             for (const char* needle : kNeedles) {
                 if (kv.first.find(needle) != std::string::npos) {
                     LogInfo("[WEW-SYM] %s @ 0x%08x", kv.first.c_str(), kv.second);
-                    if (++found >= 24) break;
+                    if (++found >= 36) break;
                 }
             }
-            if (found >= 24) break;
+            if (found >= 36) break;
         }
     }
 

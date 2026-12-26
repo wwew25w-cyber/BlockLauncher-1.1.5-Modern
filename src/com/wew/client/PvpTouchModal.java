@@ -67,7 +67,16 @@ public final class PvpTouchModal {
         return scrim.getVisibility() == View.VISIBLE;
     }
 
+    private LinearLayout modalCard;
+    private TextView modalTitle;
+    private TextView modalAuthorPill;
+    private TextView modalMoveHudBtn;
+    private View modalTopDiv;
+    private View modalBotDiv;
+
     public void show() {
+        PvpTheme.applyTheme(config.getThemeIndex());
+        applyModalTheme();
         refreshProfileBadge();
         renderActiveTab();
         scrim.setVisibility(View.VISIBLE);
@@ -79,9 +88,31 @@ public final class PvpTouchModal {
         if (callbacks != null) callbacks.onClosed();
     }
 
+    private void applyModalTheme() {
+        if (modalCard != null) modalCard.setBackground(PvpTheme.makeModalBg(activity));
+        if (modalTitle != null) modalTitle.setTextColor(PvpTheme.ACCENT_CYAN);
+        if (modalAuthorPill != null) {
+            modalAuthorPill.setTextColor(PvpTheme.ACCENT_SOFT);
+            modalAuthorPill.setBackground(PvpTheme.makeRoundedBg(
+                    activity, PvpTheme.BG_CARD_ALT, PvpTheme.BORDER_HUD, 12, 1f));
+        }
+        if (profileBadge != null) {
+            profileBadge.setBackground(PvpTheme.makeRoundedBg(
+                    activity, PvpTheme.BG_CARD_ALT, PvpTheme.BORDER_ACTIVE, 12, 1f));
+        }
+        if (modalTopDiv != null) modalTopDiv.setBackgroundColor(PvpTheme.BORDER_SUBTLE);
+        if (modalBotDiv != null) modalBotDiv.setBackgroundColor(PvpTheme.BORDER_SUBTLE);
+        if (modalMoveHudBtn != null) {
+            modalMoveHudBtn.setTextColor(PvpTheme.PLAY_TEXT);
+            modalMoveHudBtn.setBackground(PvpTheme.makeGradientBg(
+                    activity, PvpTheme.PLAY_START, PvpTheme.PLAY_END,
+                    PvpTheme.ACCENT_SOFT, 10, 1f));
+        }
+    }
+
     private FrameLayout buildModalView() {
         FrameLayout root = new FrameLayout(activity);
-        root.setBackgroundColor(Color.parseColor("#88000000"));
+        root.setBackgroundColor(Color.parseColor("#8C000000"));
         root.setClickable(true);
         root.setFocusable(true);
         root.setOnClickListener(new View.OnClickListener() {
@@ -96,12 +127,12 @@ public final class PvpTouchModal {
         int modalW = Math.min(Math.round(sw * 0.84f), PvpTheme.dp(activity, 640));
         int modalH = Math.min(Math.round(sh * 0.84f), PvpTheme.dp(activity, 370));
 
-        LinearLayout card = new LinearLayout(activity);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(PvpTheme.makeModalBg(activity));
-        card.setClickable(true);
+        modalCard = new LinearLayout(activity);
+        modalCard.setOrientation(LinearLayout.VERTICAL);
+        modalCard.setBackground(PvpTheme.makeModalBg(activity));
+        modalCard.setClickable(true);
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(modalW, modalH, Gravity.CENTER);
-        root.addView(card, cardLp);
+        root.addView(modalCard, cardLp);
 
         // --- Header Bar ---
         LinearLayout header = new LinearLayout(activity);
@@ -111,28 +142,28 @@ public final class PvpTouchModal {
         int vPad = PvpTheme.dp(activity, 10);
         header.setPadding(hPad, vPad, hPad, vPad);
 
-        TextView title = new TextView(activity);
-        title.setText("WEW CLIENT");
-        title.setTextColor(PvpTheme.ACCENT_CYAN);
-        title.setTextSize(16f);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        header.addView(title);
+        modalTitle = new TextView(activity);
+        modalTitle.setText("WEW CLIENT");
+        modalTitle.setTextColor(PvpTheme.ACCENT_CYAN);
+        modalTitle.setTextSize(16f);
+        modalTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        header.addView(modalTitle);
 
         final String authorStr = NativeHostBridge.getAuthorTagSafe();
         final String authorUrl = NativeHostBridge.getAuthorUrlSafe();
-        TextView authorPill = new TextView(activity);
-        authorPill.setText(authorStr != null ? authorStr : "");
-        authorPill.setTextColor(Color.parseColor("#7DD3FC"));
-        authorPill.setTextSize(11f);
-        authorPill.setTypeface(Typeface.DEFAULT_BOLD);
-        authorPill.setBackground(PvpTheme.makeRoundedBg(
-                activity, Color.parseColor("#661E293B"), Color.parseColor("#6638BDF8"), 12, 1f));
-        authorPill.setPadding(PvpTheme.dp(activity, 9), PvpTheme.dp(activity, 4),
+        modalAuthorPill = new TextView(activity);
+        modalAuthorPill.setText(authorStr != null ? authorStr : "");
+        modalAuthorPill.setTextColor(PvpTheme.ACCENT_SOFT);
+        modalAuthorPill.setTextSize(11f);
+        modalAuthorPill.setTypeface(Typeface.DEFAULT_BOLD);
+        modalAuthorPill.setBackground(PvpTheme.makeRoundedBg(
+                activity, PvpTheme.BG_CARD_ALT, PvpTheme.BORDER_HUD, 12, 1f));
+        modalAuthorPill.setPadding(PvpTheme.dp(activity, 9), PvpTheme.dp(activity, 4),
                 PvpTheme.dp(activity, 9), PvpTheme.dp(activity, 4));
         LinearLayout.LayoutParams authLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         authLp.leftMargin = PvpTheme.dp(activity, 10);
-        authorPill.setOnClickListener(new View.OnClickListener() {
+        modalAuthorPill.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (authorUrl != null && !authorUrl.isEmpty()) {
@@ -143,7 +174,7 @@ public final class PvpTouchModal {
                 }
             }
         });
-        header.addView(authorPill, authLp);
+        header.addView(modalAuthorPill, authLp);
 
         View spacer = new View(activity);
         header.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
@@ -153,7 +184,7 @@ public final class PvpTouchModal {
         profileBadge.setTextSize(11f);
         profileBadge.setTypeface(Typeface.DEFAULT_BOLD);
         profileBadge.setBackground(PvpTheme.makeRoundedBg(
-                activity, PvpTheme.BG_CARD_ALT, Color.parseColor("#888B5CF6"), 12, 1f));
+                activity, PvpTheme.BG_CARD_ALT, PvpTheme.BORDER_ACTIVE, 12, 1f));
         profileBadge.setPadding(PvpTheme.dp(activity, 10), PvpTheme.dp(activity, 5),
                 PvpTheme.dp(activity, 10), PvpTheme.dp(activity, 5));
         profileBadge.setOnClickListener(new View.OnClickListener() {
@@ -183,11 +214,11 @@ public final class PvpTouchModal {
             }
         });
         header.addView(closeBtn, new LinearLayout.LayoutParams(closeSize, closeSize));
-        card.addView(header);
+        modalCard.addView(header);
 
-        View topDiv = new View(activity);
-        topDiv.setBackgroundColor(PvpTheme.BORDER_SUBTLE);
-        card.addView(topDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        modalTopDiv = new View(activity);
+        modalTopDiv.setBackgroundColor(PvpTheme.BORDER_SUBTLE);
+        modalCard.addView(modalTopDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
 
         // --- Scrollable 2-column content ---
         ScrollView scroll = new ScrollView(activity);
@@ -198,11 +229,11 @@ public final class PvpTouchModal {
         contentContainer.setPadding(cPad, PvpTheme.dp(activity, 10), cPad, PvpTheme.dp(activity, 10));
         scroll.addView(contentContainer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        card.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        modalCard.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        View botDiv = new View(activity);
-        botDiv.setBackgroundColor(PvpTheme.BORDER_SUBTLE);
-        card.addView(botDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+        modalBotDiv = new View(activity);
+        modalBotDiv.setBackgroundColor(PvpTheme.BORDER_SUBTLE);
+        modalCard.addView(modalBotDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
 
         // --- Bottom Navigation Bar ---
         LinearLayout bottomBar = new LinearLayout(activity);
@@ -234,28 +265,28 @@ public final class PvpTouchModal {
             tabButtons[i] = tb;
         }
 
-        TextView moveHudBtn = new TextView(activity);
-        moveHudBtn.setText("✥ Move HUD");
-        moveHudBtn.setTextColor(PvpTheme.TEXT_PRIMARY);
-        moveHudBtn.setTextSize(12f);
-        moveHudBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        moveHudBtn.setGravity(Gravity.CENTER);
-        moveHudBtn.setBackground(PvpTheme.makeGradientBg(
-                activity, Color.parseColor("#2563EB"), PvpTheme.ACCENT_PURPLE,
-                PvpTheme.ACCENT_CYAN, 10, 1f));
-        moveHudBtn.setPadding(PvpTheme.dp(activity, 12), PvpTheme.dp(activity, 9),
+        modalMoveHudBtn = new TextView(activity);
+        modalMoveHudBtn.setText("✥ Move HUD");
+        modalMoveHudBtn.setTextColor(PvpTheme.PLAY_TEXT);
+        modalMoveHudBtn.setTextSize(12f);
+        modalMoveHudBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        modalMoveHudBtn.setGravity(Gravity.CENTER);
+        modalMoveHudBtn.setBackground(PvpTheme.makeGradientBg(
+                activity, PvpTheme.PLAY_START, PvpTheme.PLAY_END,
+                PvpTheme.ACCENT_SOFT, 10, 1f));
+        modalMoveHudBtn.setPadding(PvpTheme.dp(activity, 12), PvpTheme.dp(activity, 9),
                 PvpTheme.dp(activity, 12), PvpTheme.dp(activity, 9));
-        moveHudBtn.setOnClickListener(new View.OnClickListener() {
+        modalMoveHudBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 scrim.setVisibility(View.GONE);
                 if (callbacks != null) callbacks.onEnterMoveHud();
             }
         });
-        bottomBar.addView(moveHudBtn, new LinearLayout.LayoutParams(
+        bottomBar.addView(modalMoveHudBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        card.addView(bottomBar);
+        modalCard.addView(bottomBar);
         return root;
     }
 
@@ -278,7 +309,7 @@ public final class PvpTouchModal {
 
     private void refreshProfileBadge() {
         if (profileBadge != null) {
-            profileBadge.setText("⚔ " + config.getActiveProfile());
+            profileBadge.setText("❖ " + config.getActiveProfile());
         }
     }
 
@@ -287,7 +318,7 @@ public final class PvpTouchModal {
             boolean sel = (i == activeTab);
             tabButtons[i].setTextColor(sel ? PvpTheme.ACCENT_CYAN : PvpTheme.TEXT_SECONDARY);
             tabButtons[i].setBackground(sel
-                    ? PvpTheme.makeRoundedBg(activity, Color.parseColor("#3338BDF8"), PvpTheme.ACCENT_CYAN, 10, 1f)
+                    ? PvpTheme.makeRoundedBg(activity, PvpTheme.TAB_SEL_BG, PvpTheme.ACCENT_CYAN, 10, 1f)
                     : PvpTheme.makeRoundedBg(activity, PvpTheme.BG_CARD, Color.TRANSPARENT, 10, 0f));
         }
     }
@@ -474,6 +505,16 @@ public final class PvpTouchModal {
                         @Override public void onValue(int val) { config.setTouchButtonOpacityPct(val); notifyChanged(); }
                     })
             );
+            addTwoColumnRow(
+                    makeToggleCard("Anti-Jump камеры", "Убирает резкий рывок при повороте", config.isCameraAntiJumpEnabled(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) {
+                            config.setCameraAntiJumpEnabled(v);
+                            NativeHostBridge.setCameraAntiJumpSafe(v);
+                            notifyChanged();
+                        }
+                    }),
+                    makeInfoCard("Мультитач Split", "Кнопки не сбивают поворот камеры")
+            );
         } else if (activeTab == TAB_FPS) {
             int fps = NativeHostBridge.getLiveFpsSafe();
             int cps = NativeHostBridge.getLiveCpsSafe();
@@ -485,6 +526,24 @@ public final class PvpTouchModal {
                             NativeHostBridge.resetPeakCpsSafe();
                             renderActiveTab();
                             Toast.makeText(activity, "Пик CPS сброшен", Toast.LENGTH_SHORT).show();
+                        }
+                    })
+            );
+            addTwoColumnRow(
+                    makeActionCard("Тема клиента", PvpConfig.THEME_NAMES[config.getThemeIndex()], PvpTheme.ACCENT_CYAN, new Runnable() {
+                        @Override public void run() {
+                            config.setThemeIndex(config.getThemeIndex() + 1);
+                            PvpTheme.applyTheme(config.getThemeIndex());
+                            applyModalTheme();
+                            renderActiveTab();
+                            notifyChanged();
+                        }
+                    }),
+                    makeToggleCard("WEW UI в Minecraft", "Тёмно-красное меню и хотбар (после рестарта)", config.isWewMcpeUiEnabled(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) {
+                            config.setWewMcpeUiEnabled(v);
+                            NativeHostBridge.setWewMcpeUiEnabledSafe(v);
+                            notifyChanged();
                         }
                     })
             );
@@ -628,10 +687,10 @@ public final class PvpTouchModal {
 
     private void styleSwitchPill(TextView pill, boolean on) {
         pill.setText(on ? "ON" : "OFF");
-        pill.setTextColor(on ? Color.parseColor("#04121D") : PvpTheme.TEXT_SECONDARY);
+        pill.setTextColor(on ? PvpTheme.SWITCH_ON_TEXT : PvpTheme.TEXT_SECONDARY);
         pill.setBackground(on
-                ? PvpTheme.makeGradientBg(activity, PvpTheme.ACCENT_CYAN, Color.parseColor("#22D3EE"), 0, 14, 0)
-                : PvpTheme.makeRoundedBg(activity, Color.parseColor("#253047"), PvpTheme.BORDER_SUBTLE, 14, 1f));
+                ? PvpTheme.makeGradientBg(activity, PvpTheme.PLAY_START, PvpTheme.ACCENT_CYAN, 0, 14, 0)
+                : PvpTheme.makeRoundedBg(activity, PvpTheme.BG_CARD, PvpTheme.BORDER_SUBTLE, 14, 1f));
     }
 
     private View makeActionCard(String title, String value, int accentColor, final Runnable onClick) {

@@ -424,6 +424,13 @@ public class MainActivity extends NativeActivity {
 			setVolumeControlStream(AudioManager.STREAM_MUSIC);
 			getWindowManager().getDefaultDisplay().getMetrics(displayMetrics);
 
+			try {
+				com.wew.client.PvpConfig wewCfg = new com.wew.client.PvpConfig(this);
+				com.wew.client.PvpTheme.applyTheme(wewCfg.getThemeIndex());
+				net.zhuoweizhang.mcpelauncher.host.NativeHostBridge.setWewMcpeUiEnabledSafe(wewCfg.isWewMcpeUiEnabled());
+				net.zhuoweizhang.mcpelauncher.host.NativeHostBridge.setCameraAntiJumpSafe(wewCfg.isCameraAntiJumpEnabled());
+			} catch (Throwable ignored) {}
+
 			net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
 					"Calling NativeActivity super.onCreate() -> ANativeActivity_onCreate...");
 			super.onCreate(savedInstanceState);
@@ -1201,17 +1208,36 @@ public class MainActivity extends NativeActivity {
 				}
 			}
 
-			if (texturePack == null) {
-				return getLocalInputStreamForAsset(name, lengthOut);
-			} else {
-				System.out.println("Trying to load  " + name + "from tp");
+			if (texturePack != null) {
 				is = texturePack.getInputStream(name);
-				if (is == null) {
-					System.out.println("Can't load " + name + " from tp");
-					return getLocalInputStreamForAsset(name, lengthOut);
+				if (is != null) {
+					return is;
 				}
 			}
-			return is;
+
+			// WEW CLIENT Stage 3: Built-in Dark Crimson UI override for MCPE 1.1.5
+			try {
+				if (new com.wew.client.PvpConfig(this).isWewMcpeUiEnabled() && name != null) {
+					String clean = name.replace('\\', '/');
+					while (clean.startsWith("/")) clean = clean.substring(1);
+					if (clean.startsWith("assets/")) clean = clean.substring(7);
+					InputStream ov = null;
+					try {
+						ov = getAssets().open("wew_mcpe_ui/" + clean);
+					} catch (IOException ignored) {
+						if (!clean.startsWith("resource_packs/")) {
+							try {
+								ov = getAssets().open("wew_mcpe_ui/resource_packs/vanilla/" + clean);
+							} catch (IOException ignored2) {}
+						}
+					}
+					if (ov != null) {
+						return ov;
+					}
+				}
+			} catch (Throwable ignored) {}
+
+			return getLocalInputStreamForAsset(name, lengthOut);
 		} catch (Exception e) {
 			System.err.println(e);
 			return null;

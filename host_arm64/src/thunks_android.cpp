@@ -3,6 +3,7 @@
 #include "guest_cpu.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <ctime>
 
@@ -24,6 +25,62 @@ inline uint32_t FloatToBits(float f) {
 
 inline uint32_t ReadStackArg(GuestCpu& cpu, uint32_t idx) {
     return cpu.Memory().Read32(cpu.Regs()[13] + idx * 4u);
+}
+
+std::string NormalizeAssetRelPath(const std::string& p) {
+    std::string s = p;
+    std::replace(s.begin(), s.end(), '\\', '/');
+    while (!s.empty() && s.front() == '/') s.erase(s.begin());
+    while (s.size() >= 2 && s[0] == '.' && s[1] == '/') s.erase(0, 2);
+    if (s.rfind("assets/", 0) == 0) s.erase(0, 7);
+    return s;
+}
+
+// Safely recolors standard dark-on-light text variables in MCPE 1.1.5's real _global_variables.json
+// so labels remain crisp pearl-white / soft rose on our Dark Crimson buttons & dialogs.
+void PatchGlobalVariablesJson(std::vector<uint8_t>& data) {
+    if (data.empty()) return;
+    std::string text(reinterpret_cast<const char*>(data.data()), data.size());
+
+    struct ColorOverride {
+        const char* key;
+        const char* rgb;
+    };
+    static const ColorOverride kOverrides[] = {
+        {"\"$light_button_default_text_color\"", "[ 0.97, 0.95, 0.96 ]"},
+        {"\"$light_button_hover_text_color\"", "[ 1.0, 0.78, 0.83 ]"},
+        {"\"$light_button_pressed_text_color\"", "[ 1.0, 1.0, 1.0 ]"},
+        {"\"$light_button_locked_text_color\"", "[ 0.52, 0.44, 0.48 ]"},
+        {"\"$dark_button_default_text_color\"", "[ 0.96, 0.94, 0.95 ]"},
+        {"\"$dark_button_hover_text_color\"", "[ 1.0, 0.78, 0.83 ]"},
+        {"\"$dark_button_pressed_text_color\"", "[ 1.0, 1.0, 1.0 ]"},
+        {"\"$title_text_color\"", "[ 0.98, 0.95, 0.96 ]"},
+        {"\"$main_header_text_color\"", "[ 0.99, 0.95, 0.96 ]"},
+        {"\"$body_text_color\"", "[ 0.92, 0.88, 0.90 ]"},
+        {"\"$generic_button_text_color\"", "[ 0.97, 0.95, 0.96 ]"},
+        {"\"$generic_button_hover_text_color\"", "[ 1.0, 0.78, 0.83 ]"},
+        {"\"$generic_button_pressed_text_color\"", "[ 1.0, 1.0, 1.0 ]"},
+    };
+
+    int patched = 0;
+    for (const auto& ov : kOverrides) {
+        size_t pos = text.find(ov.key);
+        if (pos == std::string::npos) continue;
+        size_t colon = text.find(':', pos + std::strlen(ov.key));
+        if (colon == std::string::npos) continue;
+        size_t line_end = text.find('\n', colon);
+        if (line_end == std::string::npos) line_end = text.size();
+        size_t lbr = text.find('[', colon);
+        if (lbr == std::string::npos || lbr > line_end) continue;
+        size_t rbr = text.find(']', lbr);
+        if (rbr == std::string::npos || rbr > line_end) continue;
+        text.replace(lbr, rbr - lbr + 1, ov.rgb);
+        ++patched;
+    }
+    if (patched > 0) {
+        data.assign(text.begin(), text.end());
+        LogInfo("[WEW-UI] Patched %d text color variables in _global_variables.json", patched);
+    }
 }
 
 }  // namespace
@@ -191,11 +248,111 @@ AAssetManager* AndroidBridge::UnwrapAssetManager(uint32_t handle) const {
     return host_activity_ ? host_activity_->assetManager : nullptr;
 }
 
+void AndroidBridge::ProcessMotionForAntiJump(uint32_t ev_handle, AInputEvent* ev) {
+    if (!ev || !ev_handle) return;
+    int32_t action = ::AMotionEvent_getAction(ev);
+    int32_t masked = action & AMOTION_EVENT_ACTION_MASK;
+    size_t count = ::AMotionEvent_getPointerCount(ev);
+    int64_t now_ms = MonotonicMs();
+
+    std::lock_guard<std::mutex> lk(telemetry_mutex_);
+    if (masked == AMOTION_EVENT_ACTION_CANCEL) {
+        touch_pointers_.clear();
+        return;
+    }
+    if (masked == AMOTION_EVENT_ACTION_DOWN || masked == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+        size_t pidx = static_cast<size_t>((action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK)
+                                          >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+        if (pidx < count) {
+            int32_t pid = ::AMotionEvent_getPointerId(ev, pidx);
+            TouchPointerState st;
+            st.x = ::AMotionEvent_getX(ev, pidx);
+            st.y = ::AMotionEvent_getY(ev, pidx);
+            st.ts_ms = now_ms;
+            st.consecutive_spikes = 0;
+            st.active = true;
+            touch_pointers_[pid] = st;
+        }
+        return;
+    }
+    if (masked == AMOTION_EVENT_ACTION_UP || masked == AMOTION_EVENT_ACTION_POINTER_UP) {
+        size_t pidx = static_cast<size_t>((action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK)
+                                          >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT);
+        if (pidx < count) {
+            int32_t pid = ::AMotionEvent_getPointerId(ev, pidx);
+            touch_pointers_.erase(pid);
+        }
+        if (masked == AMOTION_EVENT_ACTION_UP) {
+            touch_pointers_.clear();
+        }
+        return;
+    }
+    if (masked == AMOTION_EVENT_ACTION_MOVE) {
+        bool guard_on = anti_jump_enabled_.load(std::memory_order_relaxed);
+        std::vector<SanitizedCoord> overrides;
+        bool any_override = false;
+
+        for (size_t i = 0; i < count; ++i) {
+            int32_t pid = ::AMotionEvent_getPointerId(ev, i);
+            float x = ::AMotionEvent_getX(ev, i);
+            float y = ::AMotionEvent_getY(ev, i);
+            auto it = touch_pointers_.find(pid);
+            if (it == touch_pointers_.end() || !it->second.active) {
+                TouchPointerState st{x, y, now_ms, 0, true};
+                touch_pointers_[pid] = st;
+                continue;
+            }
+            TouchPointerState& prev = it->second;
+            int64_t dt = now_ms - prev.ts_ms;
+            float dx = x - prev.x;
+            float dy = y - prev.y;
+            float dist = std::sqrt(dx * dx + dy * dy);
+
+            // Reject physically impossible 1-frame teleport spikes (>360 px in <=45 ms)
+            // that cause 180-degree camera snaps in MCPE 1.1.5 on modern 120Hz touchscreens.
+            if (guard_on && dt >= 0 && dt <= 45 && dist > 360.0f && prev.consecutive_spikes < 1) {
+                if (!any_override) {
+                    overrides.resize(count);
+                    any_override = true;
+                }
+                overrides[i] = SanitizedCoord{prev.x, prev.y, true};
+                prev.consecutive_spikes++;
+                prev.ts_ms = now_ms;
+                static int spike_logs = 0;
+                if (spike_logs < 12) {
+                    ++spike_logs;
+                    LogInfo("[WEW-TOUCH] Filtered camera jump spike (pid=%d dx=%.0f dy=%.0f dt=%lldms)",
+                            pid, dx, dy, static_cast<long long>(dt));
+                }
+            } else {
+                prev.x = x;
+                prev.y = y;
+                prev.ts_ms = now_ms;
+                prev.consecutive_spikes = 0;
+            }
+        }
+        if (any_override) {
+            sanitized_events_[ev_handle] = std::move(overrides);
+        }
+    }
+}
+
+bool AndroidBridge::LookupSanitizedCoord(uint32_t ev_handle, size_t idx, float* out_x, float* out_y) const {
+    std::lock_guard<std::mutex> lk(telemetry_mutex_);
+    auto it = sanitized_events_.find(ev_handle);
+    if (it == sanitized_events_.end() || idx >= it->second.size()) return false;
+    const SanitizedCoord& sc = it->second[idx];
+    if (!sc.overridden) return false;
+    if (out_x) *out_x = sc.x;
+    if (out_y) *out_y = sc.y;
+    return true;
+}
+
 uint32_t AndroidBridge::WrapInputEvent(AInputEvent* ev) {
     if (!ev) return 0;
     std::lock_guard<std::mutex> lk(mutex_);
     uint32_t h = next_event_++;
-    if (next_event_ >= 0x63FFFFFFu) next_event_ = 0x63000001u;
+    if (next_event_ >= 0x637FFFF0u) next_event_ = 0x63000001u;
     events_[h] = ev;
     return h;
 }
@@ -208,8 +365,14 @@ AInputEvent* AndroidBridge::UnwrapInputEvent(uint32_t handle) const {
 }
 
 void AndroidBridge::RemoveInputEvent(uint32_t handle) {
-    std::lock_guard<std::mutex> lk(mutex_);
-    events_.erase(handle);
+    {
+        std::lock_guard<std::mutex> lk(mutex_);
+        events_.erase(handle);
+    }
+    {
+        std::lock_guard<std::mutex> lk(telemetry_mutex_);
+        sanitized_events_.erase(handle);
+    }
 }
 
 uint32_t AndroidBridge::WrapLooper(ALooper* looper) {
@@ -273,7 +436,44 @@ void AndroidBridge::RegisterThunks() {
         int mode = static_cast<int>(cpu.Regs()[2]);
 
         auto ga = std::make_unique<GuestAsset>();
+        std::string norm = NormalizeAssetRelPath(filename);
+        AAssetManager* mgr = UnwrapAssetManager(mgr_h);
+
+        // WEW CLIENT Stage 3: Built-in Dark Crimson UI override layer (checked before base.apk)
+        if (wew_ui_enabled_.load(std::memory_order_relaxed) && mgr && !norm.empty()) {
+            std::string ov_path = "wew_mcpe_ui/" + norm;
+            AAsset* ov = ::AAssetManager_open(mgr, ov_path.c_str(), mode);
+            if (!ov && norm.rfind("resource_packs/", 0) != 0) {
+                std::string ov_alt = "wew_mcpe_ui/resource_packs/vanilla/" + norm;
+                ov = ::AAssetManager_open(mgr, ov_alt.c_str(), mode);
+            }
+            if (ov) {
+                off64_t len = ::AAsset_getLength64(ov);
+                if (len > 0) {
+                    ga->data.resize(static_cast<size_t>(len));
+                    int got = ::AAsset_read(ov, ga->data.data(), static_cast<size_t>(len));
+                    if (got >= 0) ga->data.resize(static_cast<size_t>(got));
+                }
+                ::AAsset_close(ov);
+                static int ov_logs = 0;
+                if (ov_logs < 16) {
+                    ++ov_logs;
+                    LogInfo("[WEW-UI] Applied Dark Crimson override: %s (%zu B)",
+                            norm.c_str(), ga->data.size());
+                }
+                std::lock_guard<std::mutex> lk(mutex_);
+                uint32_t h = next_asset_++;
+                assets_[h] = std::move(ga);
+                cpu.Regs()[0] = h;
+                return true;
+            }
+        }
+
         if (apk_reader_.IsOpen() && apk_reader_.ReadAsset(filename, ga->data)) {
+            if (wew_ui_enabled_.load(std::memory_order_relaxed) &&
+                norm.find("_global_variables.json") != std::string::npos) {
+                PatchGlobalVariablesJson(ga->data);
+            }
             std::lock_guard<std::mutex> lk(mutex_);
             uint32_t h = next_asset_++;
             assets_[h] = std::move(ga);
@@ -282,7 +482,6 @@ void AndroidBridge::RegisterThunks() {
         }
 
         // Fallback to host AAssetManager (for launcher's own assets)
-        AAssetManager* mgr = UnwrapAssetManager(mgr_h);
         if (mgr) {
             AAsset* a = ::AAssetManager_open(mgr, filename.c_str(), mode);
             if (a) {
@@ -759,13 +958,15 @@ void AndroidBridge::RegisterThunks() {
         AInputEvent* ev = nullptr;
         int32_t r = ::AInputQueue_getEvent(q, &ev);
         if (r >= 0 && ev && out_ev_ptr) {
+            uint32_t ev_h = WrapInputEvent(ev);
             if (::AInputEvent_getType(ev) == AINPUT_EVENT_TYPE_MOTION) {
                 int action = ::AMotionEvent_getAction(ev) & AMOTION_EVENT_ACTION_MASK;
                 if (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_POINTER_DOWN) {
                     RecordTapNow();
                 }
+                ProcessMotionForAntiJump(ev_h, ev);
             }
-            memory_.Write32(out_ev_ptr, WrapInputEvent(ev));
+            memory_.Write32(out_ev_ptr, ev_h);
         } else if (out_ev_ptr) {
             memory_.Write32(out_ev_ptr, 0);
         }
@@ -887,26 +1088,54 @@ void AndroidBridge::RegisterThunks() {
         return true;
     });
     thunks_.RegisterThunk("AMotionEvent_getX", [this](GuestCpu& cpu) {
-        AInputEvent* ev = UnwrapInputEvent(cpu.Regs()[0]);
-        float v = ev ? ::AMotionEvent_getX(ev, cpu.Regs()[1]) : 0.0f;
+        uint32_t ev_h = cpu.Regs()[0];
+        size_t idx = cpu.Regs()[1];
+        float sx = 0.0f;
+        if (LookupSanitizedCoord(ev_h, idx, &sx, nullptr)) {
+            cpu.Regs()[0] = FloatToBits(sx);
+            return true;
+        }
+        AInputEvent* ev = UnwrapInputEvent(ev_h);
+        float v = ev ? ::AMotionEvent_getX(ev, idx) : 0.0f;
         cpu.Regs()[0] = FloatToBits(v);
         return true;
     });
     thunks_.RegisterThunk("AMotionEvent_getY", [this](GuestCpu& cpu) {
-        AInputEvent* ev = UnwrapInputEvent(cpu.Regs()[0]);
-        float v = ev ? ::AMotionEvent_getY(ev, cpu.Regs()[1]) : 0.0f;
+        uint32_t ev_h = cpu.Regs()[0];
+        size_t idx = cpu.Regs()[1];
+        float sy = 0.0f;
+        if (LookupSanitizedCoord(ev_h, idx, nullptr, &sy)) {
+            cpu.Regs()[0] = FloatToBits(sy);
+            return true;
+        }
+        AInputEvent* ev = UnwrapInputEvent(ev_h);
+        float v = ev ? ::AMotionEvent_getY(ev, idx) : 0.0f;
         cpu.Regs()[0] = FloatToBits(v);
         return true;
     });
     thunks_.RegisterThunk("AMotionEvent_getRawX", [this](GuestCpu& cpu) {
-        AInputEvent* ev = UnwrapInputEvent(cpu.Regs()[0]);
-        float v = ev ? ::AMotionEvent_getRawX(ev, cpu.Regs()[1]) : 0.0f;
+        uint32_t ev_h = cpu.Regs()[0];
+        size_t idx = cpu.Regs()[1];
+        float sx = 0.0f;
+        if (LookupSanitizedCoord(ev_h, idx, &sx, nullptr)) {
+            cpu.Regs()[0] = FloatToBits(sx);
+            return true;
+        }
+        AInputEvent* ev = UnwrapInputEvent(ev_h);
+        float v = ev ? ::AMotionEvent_getRawX(ev, idx) : 0.0f;
         cpu.Regs()[0] = FloatToBits(v);
         return true;
     });
     thunks_.RegisterThunk("AMotionEvent_getRawY", [this](GuestCpu& cpu) {
-        AInputEvent* ev = UnwrapInputEvent(cpu.Regs()[0]);
-        float v = ev ? ::AMotionEvent_getRawY(ev, cpu.Regs()[1]) : 0.0f;
+        uint32_t ev_h = cpu.Regs()[0];
+        size_t idx = cpu.Regs()[1];
+        float sy = 0.0f;
+        if (LookupSanitizedCoord(ev_h, idx, nullptr, &sy)) {
+            cpu.Regs()[0] = FloatToBits(sy);
+            return true;
+        }
+        AInputEvent* ev = UnwrapInputEvent(ev_h);
+        float v = ev ? ::AMotionEvent_getRawY(ev, idx) : 0.0f;
         cpu.Regs()[0] = FloatToBits(v);
         return true;
     });

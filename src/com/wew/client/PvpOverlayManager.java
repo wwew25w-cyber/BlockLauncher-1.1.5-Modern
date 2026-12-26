@@ -447,6 +447,7 @@ public final class PvpOverlayManager {
                 : WindowManager.LayoutParams.WRAP_CONTENT;
         int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_SPLIT_TOUCH
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
         WindowManager.LayoutParams lp = makeSubWindowLp(token, sizePx, sizePx, flags);
         int sw = getScreenWidth();
@@ -540,9 +541,12 @@ public final class PvpOverlayManager {
     private void applyConfig() {
         if (!attached) return;
 
-        // Sync Stage 2 native C++ visual hooks + GPU Custom Hit Color immediately
+        // Sync Stage 2 + Stage 3 theme, C++ hooks, GPU Hit Color, MCPE UI & Camera Anti-Jump
+        PvpTheme.applyTheme(config.getThemeIndex());
         PvpGameState.syncVisualsFromConfig(config);
         NativeHostBridge.setHitColorSafe(config.isCustomHitColorOn(), config.getHitColor());
+        NativeHostBridge.setWewMcpeUiEnabledSafe(config.isWewMcpeUiEnabled());
+        NativeHostBridge.setCameraAntiJumpSafe(config.isCameraAntiJumpEnabled());
 
         crosshairView.applyConfig(config);
 
@@ -563,6 +567,11 @@ public final class PvpOverlayManager {
         }
         hudTargetCard.setBackground(PvpTheme.makeHudPillBg(activity, moveHudMode));
         hudTargetCard.setAlpha(moveHudMode ? 1.0f : 0.94f);
+        if (targetStatsTv != null) targetStatsTv.setTextColor(PvpTheme.ACCENT_SOFT);
+        if (targetHpBarFill != null) {
+            targetHpBarFill.setBackground(PvpTheme.makeGradientBg(
+                    activity, PvpTheme.PLAY_END, PvpTheme.ACCENT_CYAN, 0, 4, 0));
+        }
 
         for (final HudEntry entry : hudWidgets.values()) {
             if (moveHudMode) {
@@ -575,8 +584,9 @@ public final class PvpOverlayManager {
         }
 
         setButtonWindowVisible("btn_wew", true);
+        btnWew.setTextColor(PvpTheme.ACCENT_SOFT);
         btnWew.setBackground(PvpTheme.makeWewBadgeBg(activity, moveHudMode));
-        btnWew.setAlpha(moveHudMode ? 1.0f : Math.max(0.68f, alpha));
+        btnWew.setAlpha(moveHudMode ? 1.0f : Math.max(0.72f, alpha));
 
         setButtonWindowVisible("btn_f5", config.isF5ButtonEnabled());
         updateCircleButtonWindow("btn_f5", btnPx, false, alpha);
@@ -588,9 +598,9 @@ public final class PvpOverlayManager {
         updateCircleButtonWindow("btn_sprint", btnPx, sprintActive, alpha);
 
         boolean macrosOn = config.isMacrosEnabled();
-        btnMacro1.setText(config.getMacroText(0));
-        btnMacro2.setText(config.getMacroText(1));
-        btnMacro3.setText(config.getMacroText(2));
+        setTextIfChanged(btnMacro1, config.getMacroText(0));
+        setTextIfChanged(btnMacro2, config.getMacroText(1));
+        setTextIfChanged(btnMacro3, config.getMacroText(2));
         for (String mid : new String[]{"btn_m1", "btn_m2", "btn_m3"}) {
             setButtonWindowVisible(mid, macrosOn);
             ButtonWindowEntry b = buttonWindows.get(mid);
@@ -910,6 +920,14 @@ public final class PvpOverlayManager {
         }
     }
 
+    private static void setTextIfChanged(TextView tv, String text) {
+        if (tv == null || text == null) return;
+        CharSequence cur = tv.getText();
+        if (cur == null || !text.contentEquals(cur)) {
+            tv.setText(text);
+        }
+    }
+
     private void updateLiveHudText() {
         if (!attached) return;
 
@@ -917,7 +935,7 @@ public final class PvpOverlayManager {
 
         if (config.isHudFps()) {
             int fps = NativeHostBridge.getLiveFpsSafe();
-            hudFps.setText("FPS " + fps);
+            setTextIfChanged(hudFps, "FPS " + fps);
             hudFps.setTextColor(fps >= 55 ? Color.parseColor("#86EFAC")
                     : (fps >= 30 ? Color.parseColor("#FDE68A") : Color.parseColor("#FCA5A5")));
         }
@@ -926,9 +944,9 @@ public final class PvpOverlayManager {
             int cps = NativeHostBridge.getLiveCpsSafe();
             if (config.isHudPeakCps()) {
                 int peak = NativeHostBridge.getPeakCpsSafe();
-                hudCps.setText("CPS " + cps + " | " + peak);
+                setTextIfChanged(hudCps, "CPS " + cps + " | " + peak);
             } else {
-                hudCps.setText("CPS " + cps);
+                setTextIfChanged(hudCps, "CPS " + cps);
             }
         }
 
@@ -940,9 +958,9 @@ public final class PvpOverlayManager {
                 int y = Math.round(PvpGameState.playerY);
                 int z = Math.round(PvpGameState.playerZ);
                 String dir = PvpGameState.yawToCardinal(PvpGameState.playerYaw);
-                hudCoords.setText("XYZ " + x + " " + y + " " + z + " [" + dir + "]");
+                setTextIfChanged(hudCoords, "XYZ " + x + " " + y + " " + z + " [" + dir + "]");
             } else if (moveHudMode) {
-                hudCoords.setText("XYZ 124 68 -42 [N]");
+                setTextIfChanged(hudCoords, "XYZ 124 68 -42 [N]");
             }
         }
 
@@ -965,12 +983,12 @@ public final class PvpOverlayManager {
                 }
                 if (shown == 0) {
                     hudArmor.setVisibility(moveHudMode ? View.VISIBLE : View.GONE);
-                    if (moveHudMode) hudArmor.setText("H:100% C:88% L:92% B:100%");
+                    if (moveHudMode) setTextIfChanged(hudArmor, "H:100% C:88% L:92% B:100%");
                 } else {
-                    hudArmor.setText(sb.toString());
+                    setTextIfChanged(hudArmor, sb.toString());
                 }
             } else if (moveHudMode) {
-                hudArmor.setText("H:100% C:88% L:92% B:100%");
+                setTextIfChanged(hudArmor, "H:100% C:88% L:92% B:100%");
             }
         }
 
@@ -984,8 +1002,8 @@ public final class PvpOverlayManager {
                 if (name == null || name.isEmpty()) name = "Target";
                 int hp = Math.max(0, PvpGameState.targetHp);
                 int maxHp = Math.max(1, PvpGameState.targetMaxHp);
-                targetNameTv.setText(name);
-                targetStatsTv.setText(String.format(Locale.US, "%d/%d HP  %.1fm", hp, maxHp, PvpGameState.targetDist));
+                setTextIfChanged(targetNameTv, name);
+                setTextIfChanged(targetStatsTv, String.format(Locale.US, "%d/%d HP  %.1fm", hp, maxHp, PvpGameState.targetDist));
                 int barW = Math.max(PvpTheme.dp(activity, 4), Math.round(targetHpBarMaxW * Math.min(1f, hp / (float) maxHp)));
                 ViewGroup.LayoutParams lp = targetHpBarFill.getLayoutParams();
                 if (lp.width != barW) {
@@ -993,8 +1011,8 @@ public final class PvpOverlayManager {
                     targetHpBarFill.setLayoutParams(lp);
                 }
             } else {
-                targetNameTv.setText("StevePvP");
-                targetStatsTv.setText("16/20 HP  2.7m");
+                setTextIfChanged(targetNameTv, "StevePvP");
+                setTextIfChanged(targetStatsTv, "16/20 HP  2.7m");
                 ViewGroup.LayoutParams lp = targetHpBarFill.getLayoutParams();
                 int barW = Math.round(targetHpBarMaxW * 0.8f);
                 if (lp.width != barW) {
@@ -1012,8 +1030,8 @@ public final class PvpOverlayManager {
         if (config.isHudCombo() && (hasCombo || moveHudMode)) {
             hudCombo.setVisibility(View.VISIBLE);
             int c = hasCombo ? PvpGameState.comboCount : 4;
-            hudCombo.setText("COMBO x" + c);
-            hudCombo.setTextColor(c >= 3 ? Color.parseColor("#FDE047") : Color.parseColor("#7DD3FC"));
+            setTextIfChanged(hudCombo, "COMBO x" + c);
+            hudCombo.setTextColor(c >= 3 ? Color.parseColor("#FDE047") : PvpTheme.ACCENT_SOFT);
         } else {
             hudCombo.setVisibility(View.GONE);
         }
@@ -1024,7 +1042,7 @@ public final class PvpOverlayManager {
         if (config.isHudReach() && (hasReach || moveHudMode)) {
             hudReach.setVisibility(View.VISIBLE);
             float r = hasReach ? PvpGameState.lastReachBlocks : 2.84f;
-            hudReach.setText(String.format(Locale.US, "REACH %.2fm", r));
+            setTextIfChanged(hudReach, String.format(Locale.US, "REACH %.2fm", r));
         } else {
             hudReach.setVisibility(View.GONE);
         }
@@ -1032,7 +1050,7 @@ public final class PvpOverlayManager {
         if (config.isHudClockBattery()) {
             String clockStr = timeFormat.format(new Date());
             int bat = getBatteryPercent();
-            hudClock.setText(bat >= 0 ? (clockStr + "  " + bat + "%") : clockStr);
+            setTextIfChanged(hudClock, bat >= 0 ? (clockStr + "  " + bat + "%") : clockStr);
         }
     }
 

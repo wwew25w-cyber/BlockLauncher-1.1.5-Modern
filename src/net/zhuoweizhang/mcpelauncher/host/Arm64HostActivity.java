@@ -47,7 +47,9 @@ public class Arm64HostActivity extends Activity {
 
     private PvpConfig pvpConfig;
 
+    private View homeRoot;
     private View heroBanner;
+    private TextView hostTitle;
     private TextView authorTag;
     private View btnLaunchMcpe;
     private TextView playTitle;
@@ -57,6 +59,10 @@ public class Arm64HostActivity extends Activity {
     private View cardTextures;
     private View cardScripts;
     private View cardPatches;
+    private TextView iconProfiles;
+    private TextView iconTextures;
+    private TextView iconScripts;
+    private TextView iconPatches;
     private TextView txtProfileSub;
     private TextView txtTexturesSub;
     private TextView txtScriptsSub;
@@ -79,16 +85,13 @@ public class Arm64HostActivity extends Activity {
         ScriptManager.loadEnabledScriptsNames(getApplicationContext());
         HostLogManager.installUncaughtExceptionHandler(this);
         pvpConfig = new PvpConfig(this);
-
-        Window w = getWindow();
-        if (w != null && Build.VERSION.SDK_INT >= 21) {
-            w.setStatusBarColor(PvpTheme.BG_SCREEN);
-            w.setNavigationBarColor(PvpTheme.BG_SCREEN);
-        }
+        PvpTheme.applyTheme(pvpConfig.getThemeIndex());
 
         setContentView(R.layout.wew_home);
 
+        homeRoot = findViewById(R.id.wew_home_root);
         heroBanner = findViewById(R.id.wew_hero_banner);
+        hostTitle = (TextView) findViewById(R.id.host_title);
         authorTag = (TextView) findViewById(R.id.host_author_tag);
         btnLaunchMcpe = findViewById(R.id.btn_host_launch_mcpe);
         playTitle = (TextView) findViewById(R.id.wew_play_title);
@@ -98,6 +101,10 @@ public class Arm64HostActivity extends Activity {
         cardTextures = findViewById(R.id.card_texture_packs);
         cardScripts = findViewById(R.id.btn_host_manage_scripts);
         cardPatches = findViewById(R.id.btn_host_manage_patches);
+        iconProfiles = (TextView) findViewById(R.id.icon_card_profiles);
+        iconTextures = (TextView) findViewById(R.id.icon_card_textures);
+        iconScripts = (TextView) findViewById(R.id.icon_card_scripts);
+        iconPatches = (TextView) findViewById(R.id.icon_card_patches);
         txtProfileSub = (TextView) findViewById(R.id.txt_card_profile_sub);
         txtTexturesSub = (TextView) findViewById(R.id.txt_card_textures_sub);
         txtScriptsSub = (TextView) findViewById(R.id.txt_card_scripts_sub);
@@ -123,6 +130,8 @@ public class Arm64HostActivity extends Activity {
         HostLogManager.appendJavaLog(this, "WEW CLIENT started. libblhost loaded="
                 + NativeHostBridge.isLoaded()
                 + " profile=" + pvpConfig.getActiveProfile()
+                + " theme=" + PvpConfig.THEME_NAMES[pvpConfig.getThemeIndex()]
+                + " wewUi=" + pvpConfig.isWewMcpeUiEnabled()
                 + " storageAccess=" + hasAllFilesAccess()
                 + (NativeHostBridge.isLoaded() ? "" : " err=" + NativeHostBridge.getLoadError()));
 
@@ -130,13 +139,26 @@ public class Arm64HostActivity extends Activity {
     }
 
     private void applyThemeDrawables() {
+        PvpTheme.applyTheme(pvpConfig.getThemeIndex());
+        Window w = getWindow();
+        if (w != null && Build.VERSION.SDK_INT >= 21) {
+            w.setStatusBarColor(PvpTheme.BG_SCREEN);
+            w.setNavigationBarColor(PvpTheme.BG_SCREEN);
+        }
+        if (homeRoot != null) homeRoot.setBackgroundColor(PvpTheme.BG_SCREEN);
         heroBanner.setBackground(PvpTheme.makeHeroBannerBg(this));
+        if (hostTitle != null) hostTitle.setTextColor(PvpTheme.ACCENT_CYAN);
+        authorTag.setTextColor(PvpTheme.ACCENT_SOFT);
         authorTag.setBackground(PvpTheme.makeRoundedBg(
-                this, Color.parseColor("#661E293B"), Color.parseColor("#886366F1"), 16, 1f));
+                this, PvpTheme.BG_CARD_ALT, PvpTheme.BORDER_MODAL, 16, 1f));
         cardProfiles.setBackground(PvpTheme.makeCardBg(this, false));
         cardTextures.setBackground(PvpTheme.makeCardBg(this, false));
         cardScripts.setBackground(PvpTheme.makeCardBg(this, false));
         cardPatches.setBackground(PvpTheme.makeCardBg(this, false));
+        if (iconProfiles != null) iconProfiles.setTextColor(PvpTheme.ACCENT_CYAN);
+        if (iconTextures != null) iconTextures.setTextColor(PvpTheme.ACCENT_SOFT);
+        if (iconScripts != null) iconScripts.setTextColor(PvpTheme.ACCENT_CYAN);
+        if (iconPatches != null) iconPatches.setTextColor(PvpTheme.ACCENT_SOFT);
 
         btnStoragePerm.setBackground(PvpTheme.makeRoundedBg(
                 this, Color.parseColor("#5592400E"), PvpTheme.ACCENT_AMBER, 12, 1f));
@@ -169,6 +191,7 @@ public class Arm64HostActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        applyThemeDrawables();
         bindAuthorTag();
         refreshDashboard();
     }
@@ -213,9 +236,9 @@ public class Arm64HostActivity extends Activity {
             PackageInfo info = McpeApkManager.getImportedPackageInfo(this);
             String ver = (info != null && info.versionName != null) ? info.versionName : "1.1.5";
             playTitle.setText("▶  PLAY / ЗАПУСТИТЬ");
-            playTitle.setTextColor(Color.parseColor("#04121D"));
+            playTitle.setTextColor(PvpTheme.PLAY_TEXT);
             statusLine.setText("● MCPE " + ver + " Ready" + (safeMode ? " [SAFE MODE]" : ""));
-            statusLine.setTextColor(Color.parseColor("#06283D"));
+            statusLine.setTextColor(PvpTheme.PLAY_SUBTEXT);
         } else {
             playTitle.setText("ВЫБЕРИТЕ APK MCPE 1.1.5");
             playTitle.setTextColor(PvpTheme.TEXT_PRIMARY);
@@ -239,14 +262,14 @@ public class Arm64HostActivity extends Activity {
         chipJit.setTextColor(blReady ? Color.parseColor("#86EFAC") : Color.parseColor("#FCA5A5"));
 
         chipMode.setBackground(PvpTheme.makeRoundedBg(
-                this, PvpTheme.BG_CARD, safeMode ? PvpTheme.ACCENT_AMBER : Color.parseColor("#6638BDF8"), 14, 1f));
-        chipMode.setText(safeMode ? "● SAFE MODE" : "● PvP HUD");
-        chipMode.setTextColor(safeMode ? Color.parseColor("#FDE68A") : Color.parseColor("#7DD3FC"));
+                this, PvpTheme.BG_CARD, safeMode ? PvpTheme.ACCENT_AMBER : PvpTheme.BORDER_HUD, 14, 1f));
+        chipMode.setText(safeMode ? "● SAFE MODE" : (pvpConfig.isWewMcpeUiEnabled() ? "● Crimson UI" : "● PvP HUD"));
+        chipMode.setTextColor(safeMode ? Color.parseColor("#FDE68A") : PvpTheme.ACCENT_SOFT);
 
         chipStorage.setBackground(PvpTheme.makeRoundedBg(
-                this, PvpTheme.BG_CARD, hasStorage ? Color.parseColor("#6638BDF8") : PvpTheme.ACCENT_AMBER, 14, 1f));
+                this, PvpTheme.BG_CARD, hasStorage ? PvpTheme.BORDER_HUD : PvpTheme.ACCENT_AMBER, 14, 1f));
         chipStorage.setText(hasStorage ? "● /sdcard OK" : "● /sdcard нет");
-        chipStorage.setTextColor(hasStorage ? Color.parseColor("#7DD3FC") : Color.parseColor("#FDE68A"));
+        chipStorage.setTextColor(hasStorage ? PvpTheme.ACCENT_SOFT : Color.parseColor("#FDE68A"));
 
         btnStoragePerm.setVisibility(hasStorage ? View.GONE : View.VISIBLE);
     }
@@ -397,7 +420,13 @@ public class Arm64HostActivity extends Activity {
 
     public void onQuickSettingsClick(View v) {
         final boolean safeMode = Utils.getPrefs(0).getBoolean("zz_safe_mode", false);
+        final boolean wewUi = pvpConfig.isWewMcpeUiEnabled();
+        final boolean antiJump = pvpConfig.isCameraAntiJumpEnabled();
+        final String themeName = PvpConfig.THEME_NAMES[pvpConfig.getThemeIndex()];
         String[] items = new String[]{
+                "Тема клиента: " + themeName + " (сменить)",
+                "WEW Crimson UI в Minecraft: " + (wewUi ? "ВКЛ" : "ВЫКЛ"),
+                "Anti-Jump камеры (плавный поворот): " + (antiJump ? "ВКЛ" : "ВЫКЛ"),
                 safeMode ? "Выключить Безопасный режим" : "Включить Безопасный режим (без модов)",
                 "Установить тест-скрипт ModPE (bl_arm64_test.js)",
                 "Сбросить позиции HUD (профиль " + pvpConfig.getActiveProfile() + ")",
@@ -409,15 +438,33 @@ public class Arm64HostActivity extends Activity {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         if (which == 0) {
+                            int next = (pvpConfig.getThemeIndex() + 1) % PvpConfig.THEME_NAMES.length;
+                            pvpConfig.setThemeIndex(next);
+                            applyThemeDrawables();
+                            refreshDashboard();
+                            Toast.makeText(Arm64HostActivity.this,
+                                    "Тема: " + PvpConfig.THEME_NAMES[next], Toast.LENGTH_SHORT).show();
+                        } else if (which == 1) {
+                            pvpConfig.setWewMcpeUiEnabled(!wewUi);
+                            NativeHostBridge.setWewMcpeUiEnabledSafe(!wewUi);
+                            refreshDashboard();
+                            Toast.makeText(Arm64HostActivity.this,
+                                    "WEW UI в Minecraft: " + (!wewUi ? "ВКЛ" : "ВЫКЛ"), Toast.LENGTH_SHORT).show();
+                        } else if (which == 2) {
+                            pvpConfig.setCameraAntiJumpEnabled(!antiJump);
+                            NativeHostBridge.setCameraAntiJumpSafe(!antiJump);
+                            Toast.makeText(Arm64HostActivity.this,
+                                    "Anti-Jump камеры: " + (!antiJump ? "ВКЛ" : "ВЫКЛ"), Toast.LENGTH_SHORT).show();
+                        } else if (which == 3) {
                             Utils.getPrefs(0).edit().putBoolean("zz_safe_mode", !safeMode).apply();
                             refreshDashboard();
-                        } else if (which == 1) {
+                        } else if (which == 4) {
                             installDemoScript();
-                        } else if (which == 2) {
+                        } else if (which == 5) {
                             pvpConfig.resetPositions();
                             Toast.makeText(Arm64HostActivity.this,
                                     "Позиции HUD сброшены!", Toast.LENGTH_SHORT).show();
-                        } else if (which == 3) {
+                        } else if (which == 6) {
                             onRequestStoragePermClick(null);
                         }
                     }

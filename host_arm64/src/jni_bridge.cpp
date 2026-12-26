@@ -215,4 +215,18 @@ Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeSetHitColor(
     if (egl) egl->SetCustomHitColor(enabled == JNI_TRUE, static_cast<uint32_t>(argb));
 }
 
+JNIEXPORT void JNICALL
+Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeSetWewMcpeUiEnabled(
+        JNIEnv* /*env*/, jclass /*clazz*/, jboolean enabled) {
+    auto* a = blhost::McpeRuntime::Instance().Android();
+    if (a) a->SetWewMcpeUiEnabled(enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeSetCameraAntiJump(
+        JNIEnv* /*env*/, jclass /*clazz*/, jboolean enabled) {
+    auto* a = blhost::McpeRuntime::Instance().Android();
+    if (a) a->SetCameraAntiJumpEnabled(enabled == JNI_TRUE);
+}
+
 }  // extern "C"

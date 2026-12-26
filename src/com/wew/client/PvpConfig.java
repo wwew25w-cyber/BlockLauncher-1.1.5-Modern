@@ -200,6 +200,37 @@ public final class PvpConfig {
     public int getTouchButtonOpacityPct() { return prefs.getInt(k("touch_btn_alpha"), 78); }
     public void setTouchButtonOpacityPct(int v) { prefs.edit().putInt(k("touch_btn_alpha"), v).apply(); }
 
+    // --- Stage 3: Global Theme, Built-in MCPE UI Redesign & Camera Anti-Jump ---
+    public static final String[] THEME_NAMES = new String[]{
+            "Dark Crimson", "Cyber Cyan", "Obsidian Violet"
+    };
+
+    public int getThemeIndex() {
+        int idx = prefs.getInt("_wew_theme_idx", 0);
+        return (idx >= 0 && idx < THEME_NAMES.length) ? idx : 0;
+    }
+
+    public void setThemeIndex(int idx) {
+        int safe = ((idx % THEME_NAMES.length) + THEME_NAMES.length) % THEME_NAMES.length;
+        prefs.edit().putInt("_wew_theme_idx", safe).apply();
+    }
+
+    public boolean isWewMcpeUiEnabled() {
+        return prefs.getBoolean("_wew_mcpe_ui_on", true);
+    }
+
+    public void setWewMcpeUiEnabled(boolean v) {
+        prefs.edit().putBoolean("_wew_mcpe_ui_on", v).apply();
+    }
+
+    public boolean isCameraAntiJumpEnabled() {
+        return prefs.getBoolean("_wew_cam_antijump", true);
+    }
+
+    public void setCameraAntiJumpEnabled(boolean v) {
+        prefs.edit().putBoolean("_wew_cam_antijump", v).apply();
+    }
+
     // --- Normalized Widget Positions (0.0 .. 1.0) ---
     public float getPosX(String widgetId, float defX) {
         return prefs.getFloat(k("pos_x_" + widgetId), defX);
