@@ -130,7 +130,11 @@ void bl_AAssetDir_close_hook(AAssetDir* dir) {
 }
 
 int bl_AAsset_read_hook(AAsset* asset, void* buf, size_t size) {
-	BL_LOG("tried to read asset! failing!");
+	static bool logged = false;
+	if (!logged) {
+		logged = true;
+		BL_LOG("bl_AAsset_read_hook active (redirecting assets to Java texture overrides)");
+	}
 	return -1;
 }
 

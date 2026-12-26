@@ -2683,8 +2683,8 @@ public class MainActivity extends NativeActivity {
 
 	private void setCommandHistoryIndex(int index) {
 		commandHistoryIndex = index;
-		prevButton.setEnabled(index != 0);
-		nextButton.setEnabled(index != commandHistoryList.size() - 1);
+		if (prevButton != null) prevButton.setEnabled(index != 0);
+		if (nextButton != null) nextButton.setEnabled(index != commandHistoryList.size() - 1);
 	}
 
 	private boolean isCommandHistoryEnabled() {
