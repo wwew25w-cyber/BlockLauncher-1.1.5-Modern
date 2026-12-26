@@ -320,7 +320,7 @@ public class ManageTexturepacksActivity extends ListActivity {
 			TextView text = (TextView) v.findViewById(android.R.id.text1);
 			File f = getItem(position);
 			String curPack = Utils.getPrefs(1).getString("texturePack", "");
-			boolean active = isEnabled() && f != null && f.getAbsolutePath().equals(curPack);
+			boolean active = ManageTexturepacksActivity.this.isEnabled() && f != null && f.getAbsolutePath().equals(curPack);
 			if (f.getAbsolutePath().equalsIgnoreCase(REQUEST_DEMO.getAbsolutePath())) {
 				text.setText((active ? "● " : "○ ") + getContext().getString(R.string.textures_demo));
 			} else {
