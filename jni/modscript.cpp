@@ -1529,6 +1529,9 @@ JNIEXPORT void JNICALL Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeSe
 
 	bl_cape_init(mcpelibhandle);
 
+	extern void wew_pvp_setup_hooks(void* mcpelibhandle);
+	wew_pvp_setup_hooks(mcpelibhandle);
+
 	bl_hasinit_script = 1;
 	__android_log_print(ANDROID_LOG_INFO, "BlockLauncher", "nativeSetupHooks COMPLETE!");
 

@@ -463,6 +463,22 @@ bool McpeRuntime::Boot(JavaVM* vm64,
     for (const auto& s : mcpe_mod_->unresolved_symbols) {
         LogWarn("[McpeRuntime] STILL UNRESOLVED (mcpe): %s", s.c_str());
     }
+    {
+        static const char* const kNeedles[] = {
+            "bobHurt", "getGamma", "NightVision", "renderFire",
+            "getTimeOfDay", "getRainLevel", "getLightningLevel", "_getOverlayColor"
+        };
+        int found = 0;
+        for (const auto& kv : mcpe_mod_->exports) {
+            for (const char* needle : kNeedles) {
+                if (kv.first.find(needle) != std::string::npos) {
+                    LogInfo("[WEW-SYM] %s @ 0x%08x", kv.first.c_str(), kv.second);
+                    if (++found >= 24) break;
+                }
+            }
+            if (found >= 24) break;
+        }
+    }
 
     if (!loader_->RunConstructors(*mcpe_mod_, *main_cpu_, &err)) {
         if (out_error) *out_error = "libminecraftpe.so ctors failed: " + err;

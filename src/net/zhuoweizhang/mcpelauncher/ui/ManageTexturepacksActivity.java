@@ -61,39 +61,99 @@ public class ManageTexturepacksActivity extends ListActivity {
 				finish();
 			}
 		});
-		((Button) findViewById(R.id.manage_textures_select))
-				.setOnClickListener(new OnClickListener() {
-					@Override
-					public void onClick(View v) {
-						Intent target = FileUtils.createGetContentIntent();
-						target.setType("application/zip");
-						target.setClass(ManageTexturepacksActivity.this, FileChooserActivity.class);
-						startActivityForResult(target,
-								MainMenuOptionsActivity.REQUEST_MANAGE_TEXTURES);
+		View selectBtn = findViewById(R.id.manage_textures_select);
+		if (selectBtn != null) {
+			selectBtn.setOnClickListener(new OnClickListener() {
+				@Override
+				public void onClick(View v) {
+					Intent target = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+					target.addCategory(Intent.CATEGORY_OPENABLE);
+					target.setType("*/*");
+					try {
+						startActivityForResult(target, MainMenuOptionsActivity.REQUEST_MANAGE_TEXTURES);
+					} catch (Exception e) {
+						Intent fallback = FileUtils.createGetContentIntent();
+						fallback.setType("application/zip");
+						fallback.setClass(ManageTexturepacksActivity.this, FileChooserActivity.class);
+						startActivityForResult(fallback, MainMenuOptionsActivity.REQUEST_MANAGE_TEXTURES);
 					}
-				});
-		((Button) findViewById(R.id.manage_textures_extract))
-				.setOnClickListener(new OnClickListener() {
-					@Override
-					public void onClick(View v) {
-						new ExtractTextureTask().execute();
-					}
-				});
+				}
+			});
+		}
+		View extractBtn = findViewById(R.id.manage_textures_extract);
+		if (extractBtn != null) {
+			extractBtn.setOnClickListener(new OnClickListener() {
+				@Override
+				public void onClick(View v) {
+					new ExtractTextureTask().execute();
+				}
+			});
+		}
 		setResult(RESULT_CANCELED);
 		loadHistory();
+	}
+
+	private File importTextureFromUri(Uri uri) {
+		try {
+			File dir = new File(getFilesDir(), "texturepacks");
+			if (!dir.exists()) dir.mkdirs();
+			String name = "pack_" + System.currentTimeMillis() + ".zip";
+			android.database.Cursor c = null;
+			try {
+				c = getContentResolver().query(uri, null, null, null, null);
+				if (c != null && c.moveToFirst()) {
+					int idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+					if (idx >= 0) {
+						String dn = c.getString(idx);
+						if (dn != null && !dn.trim().isEmpty()) {
+							name = dn.replaceAll("[^a-zA-Z0-9._-]", "_");
+						}
+					}
+				}
+			} finally {
+				if (c != null) c.close();
+			}
+			File outFile = new File(dir, name);
+			java.io.InputStream is = getContentResolver().openInputStream(uri);
+			if (is == null) return null;
+			try (java.io.InputStream in = is;
+			     java.io.FileOutputStream out = new java.io.FileOutputStream(outFile)) {
+				byte[] buf = new byte[32768];
+				int n;
+				while ((n = in.read(buf)) != -1) {
+					out.write(buf, 0, n);
+				}
+			}
+			return outFile;
+		} catch (Exception e) {
+			e.printStackTrace();
+			return null;
+		}
 	}
 
 	@Override
 	protected void onActivityResult(int requestCode, int resultCode, Intent data) {
 		super.onActivityResult(requestCode, resultCode, data);
 		if ((requestCode == MainMenuOptionsActivity.REQUEST_MANAGE_TEXTURES)
-				&& (resultCode == RESULT_OK)) {
+				&& (resultCode == RESULT_OK) && data != null && data.getData() != null) {
 			final Uri uri = data.getData();
-			File file = FileUtils.getFile(uri);
-			adapter.add(file);
-			adapter.notifyDataSetChanged();
-			setTexturepack(file);
-			finish();
+			File file = null;
+			try {
+				file = FileUtils.getFile(uri);
+			} catch (Exception ignored) {
+			}
+			if (file == null || !file.exists() || !file.canRead()) {
+				file = importTextureFromUri(uri);
+			}
+			if (file != null && file.exists()) {
+				adapter.add(file);
+				adapter.notifyDataSetChanged();
+				setTexturepack(file);
+				Toast.makeText(this, "Текстурпак подключён: " + file.getName(), Toast.LENGTH_SHORT).show();
+				finish();
+			} else {
+				Toast.makeText(this, "Не удалось импортировать файл текстурпака", Toast.LENGTH_LONG).show();
+			}
 		}
 	}
 

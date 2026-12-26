@@ -443,11 +443,13 @@ public class ScriptManager {
 
 	@CallbackName(name="attackHook", args={"attacker", "victim"}, prevent=true)
 	public static void attackCallback(long attacker, long victim) {
+		com.wew.client.PvpGameState.onAttack(attacker, victim);
 		callScriptMethod("attackHook", attacker, victim);
 	}
 
 	@CallbackName(name="entityHurtHook", args={"attacker", "victim", "halfhearts"}, prevent=true)
 	public static void entityHurtCallback(long attacker, long victim, int halfhearts) {
+		com.wew.client.PvpGameState.onEntityHurt(attacker, victim, halfhearts);
 		callScriptMethod("entityHurtHook", attacker, victim, halfhearts);
 	}
 
@@ -1863,6 +1865,10 @@ public class ScriptManager {
 
 	// nonstandard
 	public static native void nativeSetFov(float degrees, boolean override);
+
+	public static native void nativeSetWewVisuals(boolean noHurtCam, boolean fullbright,
+			boolean lowFire, boolean timeChangerOn, int customTime, boolean noWeather,
+			boolean customHitColorOn, int hitColorArgb);
 
 	public static native void nativeSetMobSkin(long ent, String str);
 

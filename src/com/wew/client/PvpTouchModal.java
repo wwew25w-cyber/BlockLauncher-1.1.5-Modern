@@ -1,6 +1,8 @@
 package com.wew.client;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -8,6 +10,7 @@ import android.net.Uri;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -22,9 +25,7 @@ import net.zhuoweizhang.mcpelauncher.ui.ManageScriptsActivity;
 import net.zhuoweizhang.mcpelauncher.ui.ManageTexturepacksActivity;
 
 /**
- * Variant B mobile-first Touch Modal ClickGUI for WEW CLIENT.
- * Compact dark OLED floating window with chunky 2-column finger-sized module cards,
- * bottom tab navigation (HUD / Visuals / Touch / FPS / Scripts) and Move HUD button.
+ * Variant B mobile-first Touch Modal ClickGUI for WEW CLIENT (Stage 1 + Stage 2).
  */
 public final class PvpTouchModal {
 
@@ -98,7 +99,7 @@ public final class PvpTouchModal {
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(PvpTheme.makeModalBg(activity));
-        card.setClickable(true); // consume touches inside card
+        card.setClickable(true);
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(modalW, modalH, Gravity.CENTER);
         root.addView(card, cardLp);
 
@@ -117,7 +118,6 @@ public final class PvpTouchModal {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(title);
 
-        // Native-verified author badge
         final String authorStr = NativeHostBridge.getAuthorTagSafe();
         final String authorUrl = NativeHostBridge.getAuthorUrlSafe();
         TextView authorPill = new TextView(activity);
@@ -145,11 +145,9 @@ public final class PvpTouchModal {
         });
         header.addView(authorPill, authLp);
 
-        // Spacer
         View spacer = new View(activity);
         header.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
-        // Active Profile cycler pill
         profileBadge = new TextView(activity);
         profileBadge.setTextColor(PvpTheme.TEXT_PRIMARY);
         profileBadge.setTextSize(11f);
@@ -169,7 +167,6 @@ public final class PvpTouchModal {
         profLp.rightMargin = PvpTheme.dp(activity, 8);
         header.addView(profileBadge, profLp);
 
-        // Close X button
         TextView closeBtn = new TextView(activity);
         closeBtn.setText("✕");
         closeBtn.setTextColor(Color.parseColor("#FCA5A5"));
@@ -188,12 +185,11 @@ public final class PvpTouchModal {
         header.addView(closeBtn, new LinearLayout.LayoutParams(closeSize, closeSize));
         card.addView(header);
 
-        // Divider
         View topDiv = new View(activity);
         topDiv.setBackgroundColor(PvpTheme.BORDER_SUBTLE);
         card.addView(topDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
 
-        // --- Scrollable 2-column content area ---
+        // --- Scrollable 2-column content ---
         ScrollView scroll = new ScrollView(activity);
         scroll.setFillViewport(true);
         contentContainer = new LinearLayout(activity);
@@ -204,12 +200,11 @@ public final class PvpTouchModal {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         card.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Divider
         View botDiv = new View(activity);
         botDiv.setBackgroundColor(PvpTheme.BORDER_SUBTLE);
         card.addView(botDiv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
 
-        // --- Bottom Navigation Bar (Variant B) ---
+        // --- Bottom Navigation Bar ---
         LinearLayout bottomBar = new LinearLayout(activity);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -239,7 +234,6 @@ public final class PvpTouchModal {
             tabButtons[i] = tb;
         }
 
-        // Prominent Move HUD button
         TextView moveHudBtn = new TextView(activity);
         moveHudBtn.setText("✥ Move HUD");
         moveHudBtn.setTextColor(PvpTheme.TEXT_PRIMARY);
@@ -312,22 +306,80 @@ public final class PvpTouchModal {
                     })
             );
             addTwoColumnRow(
-                    makeToggleCard("Координаты XYZ", "Позиция и компас", config.isHudCoords(), new ToggleHandler() {
-                        @Override public void onToggle(boolean v) { config.setHudCoords(v); notifyChanged(); }
+                    makeToggleCard("Target HUD", "Имя, HP и полоска цели", config.isHudTarget(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) { config.setHudTarget(v); notifyChanged(); }
                     }),
-                    makeToggleCard("Armor HUD", "Прочность брони (%)", config.isHudArmor(), new ToggleHandler() {
-                        @Override public void onToggle(boolean v) { config.setHudArmor(v); notifyChanged(); }
+                    makeToggleCard("Combo Counter", "Серия комбо-ударов", config.isHudCombo(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) { config.setHudCombo(v); notifyChanged(); }
                     })
             );
             addTwoColumnRow(
-                    makeToggleCard("Часы и Батарея", "Время и заряд телефона", config.isHudClockBattery(), new ToggleHandler() {
-                        @Override public void onToggle(boolean v) { config.setHudClockBattery(v); notifyChanged(); }
+                    makeToggleCard("Reach Display", "Дистанция удара (блоки)", config.isHudReach(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) { config.setHudReach(v); notifyChanged(); }
                     }),
-                    makeToggleCard("Пик CPS", "Максимум рядом с CPS", config.isHudPeakCps(), new ToggleHandler() {
-                        @Override public void onToggle(boolean v) { config.setHudPeakCps(v); notifyChanged(); }
+                    makeToggleCard("Координаты XYZ", "Позиция и компас", config.isHudCoords(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) { config.setHudCoords(v); notifyChanged(); }
                     })
             );
+            addTwoColumnRow(
+                    makeToggleCard("Armor HUD", "Прочность брони (%)", config.isHudArmor(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) { config.setHudArmor(v); notifyChanged(); }
+                    }),
+                    makeToggleCard("Часы и Батарея", "Время и заряд телефона", config.isHudClockBattery(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) { config.setHudClockBattery(v); notifyChanged(); }
+                    })
+            );
+            addTwoColumnRow(
+                    makeToggleCard("Пик CPS", "Максимум рядом с CPS", config.isHudPeakCps(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) { config.setHudPeakCps(v); notifyChanged(); }
+                    }),
+                    makeInfoCard("Move HUD", "Нажми «✥ Move HUD» снизу чтобы расставить виджеты")
+            );
         } else if (activeTab == TAB_VISUALS) {
+            // Stage 2: Native C++ PvP Visuals
+            addTwoColumnRow(
+                    makeToggleCard("No Hurt Cam", "Убрать тряску при уроне", config.isNoHurtCam(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) { config.setNoHurtCam(v); notifyChanged(); }
+                    }),
+                    makeToggleCard("Fullbright", "Яркость в темноте", config.isFullbright(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) { config.setFullbright(v); notifyChanged(); }
+                    })
+            );
+            addTwoColumnRow(
+                    makeToggleCard("Low Fire", "Убрать огонь на экране", config.isLowFire(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) { config.setLowFire(v); notifyChanged(); }
+                    }),
+                    makeToggleCard("Weather Off", "Отключить дождь локально", config.isNoWeather(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) { config.setNoWeather(v); notifyChanged(); }
+                    })
+            );
+            addTwoColumnRow(
+                    makeToggleCard("Time Changer", "Своё время суток", config.isTimeChangerOn(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) { config.setTimeChangerOn(v); notifyChanged(); }
+                    }),
+                    makeActionCard("Время суток", PvpConfig.TIME_PRESET_NAMES[config.getTimePresetIndex()],
+                            PvpTheme.ACCENT_AMBER, new Runnable() {
+                                @Override public void run() {
+                                    config.setTimePresetIndex(config.getTimePresetIndex() + 1);
+                                    renderActiveTab();
+                                    notifyChanged();
+                                }
+                            })
+            );
+            addTwoColumnRow(
+                    makeToggleCard("Custom Hit Color", "Свой цвет удара", config.isCustomHitColorOn(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) { config.setCustomHitColorOn(v); notifyChanged(); }
+                    }),
+                    makeActionCard("Цвет удара", PvpConfig.HIT_COLOR_NAMES[config.getHitColorIndex()],
+                            config.getHitColor(), new Runnable() {
+                                @Override public void run() {
+                                    config.setHitColorIndex(config.getHitColorIndex() + 1);
+                                    renderActiveTab();
+                                    notifyChanged();
+                                }
+                            })
+            );
+            // Crosshair & FOV
             addTwoColumnRow(
                     makeToggleCard("Custom Crosshair", "Векторный прицел", config.isCrosshairEnabled(), new ToggleHandler() {
                         @Override public void onToggle(boolean v) { config.setCrosshairEnabled(v); notifyChanged(); }
@@ -365,7 +417,7 @@ public final class PvpTouchModal {
                     makeSliderCard("Сила Zoom (FOV)", config.getZoomFov(), 15, 45, "°", new SliderHandler() {
                         @Override public void onValue(int val) { config.setZoomFov(val); notifyChanged(); }
                     }),
-                    makeInfoCard("Этап 2 (Скоро)", "No Hurt Cam · Low Fire · Fullbright · Hit Color")
+                    makeInfoCard("C++ Движок", "Все визуалы работают локально без лагов")
             );
         } else if (activeTab == TAB_TOUCH) {
             addTwoColumnRow(
@@ -389,6 +441,22 @@ public final class PvpTouchModal {
                                     notifyChanged();
                                 }
                             })
+            );
+            addTwoColumnRow(
+                    makeToggleCard("Макросы чата", "3 быстрые кнопки на экране", config.isMacrosEnabled(), new ToggleHandler() {
+                        @Override public void onToggle(boolean v) { config.setMacrosEnabled(v); notifyChanged(); }
+                    }),
+                    makeActionCard("Макрос 1 (нажми)", config.getMacroText(0), PvpTheme.ACCENT_CYAN, new Runnable() {
+                        @Override public void run() { editMacroDialog(0); }
+                    })
+            );
+            addTwoColumnRow(
+                    makeActionCard("Макрос 2 (нажми)", config.getMacroText(1), PvpTheme.ACCENT_CYAN, new Runnable() {
+                        @Override public void run() { editMacroDialog(1); }
+                    }),
+                    makeActionCard("Макрос 3 (нажми)", config.getMacroText(2), PvpTheme.ACCENT_CYAN, new Runnable() {
+                        @Override public void run() { editMacroDialog(2); }
+                    })
             );
             addTwoColumnRow(
                     makeSliderCard("Размер кнопок", config.getTouchButtonSizeDp(), 42, 72, "dp", new SliderHandler() {
@@ -454,6 +522,26 @@ public final class PvpTouchModal {
                     })
             );
         }
+    }
+
+    private void editMacroDialog(final int idx) {
+        final EditText input = new EditText(activity);
+        input.setText(config.getMacroText(idx));
+        input.setSingleLine(true);
+        input.setSelection(input.getText().length());
+        new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Команда / текст для Макроса " + (idx + 1))
+                .setView(input)
+                .setPositiveButton("Сохранить", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        config.setMacroText(idx, input.getText().toString());
+                        renderActiveTab();
+                        notifyChanged();
+                    }
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
     }
 
     private void addTwoColumnRow(View left, View right) {

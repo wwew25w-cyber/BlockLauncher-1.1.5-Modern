@@ -400,6 +400,27 @@ static void Tramp_ScriptManager_nativeSetFov(JNIEnv* env, jclass cls, jfloat a0,
     (void)res;
 }
 
+static void Tramp_ScriptManager_nativeSetWewVisuals(JNIEnv* env, jclass cls, jboolean a0, jboolean a1, jboolean a2, jboolean a3, jint a4, jboolean a5, jboolean a6, jint a7) {
+    auto& rt = McpeRuntime::Instance();
+    auto* jni = rt.Jni32();
+    if (!jni) return;
+    ScopedGuestHandles scoped{jni, env, {}};
+    std::vector<uint32_t> args;
+    args.reserve(18);
+    args.push_back(jni->GuestJniEnvAddr());
+    args.push_back(scoped.Wrap(cls));
+    args.push_back(a0 ? 1u : 0u);
+    args.push_back(a1 ? 1u : 0u);
+    args.push_back(a2 ? 1u : 0u);
+    args.push_back(a3 ? 1u : 0u);
+    args.push_back(static_cast<uint32_t>(a4));
+    args.push_back(a5 ? 1u : 0u);
+    args.push_back(a6 ? 1u : 0u);
+    args.push_back(static_cast<uint32_t>(a7));
+    auto res = rt.CallBlJni("Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeSetWewVisuals", args);
+    (void)res;
+}
+
 static void Tramp_ScriptManager_nativeSetMobSkin(JNIEnv* env, jclass cls, jlong a0, jstring a1) {
     auto& rt = McpeRuntime::Instance();
     auto* jni = rt.Jni32();
@@ -3389,6 +3410,7 @@ bool McpeRuntime::RegisterBlockLauncherNatives(JNIEnv* env64) {
                 {"nativeOnGraphicsReset", "()V", reinterpret_cast<void*>(&Tramp_ScriptManager_nativeOnGraphicsReset)},
                 {"nativeDefineItem", "(ILjava/lang/String;ILjava/lang/String;I)V", reinterpret_cast<void*>(&Tramp_ScriptManager_nativeDefineItem)},
                 {"nativeSetFov", "(FZ)V", reinterpret_cast<void*>(&Tramp_ScriptManager_nativeSetFov)},
+                {"nativeSetWewVisuals", "(ZZZZIZZI)V", reinterpret_cast<void*>(&Tramp_ScriptManager_nativeSetWewVisuals)},
                 {"nativeSetMobSkin", "(JLjava/lang/String;)V", reinterpret_cast<void*>(&Tramp_ScriptManager_nativeSetMobSkin)},
                 {"nativeGetEntityLoc", "(JI)F", reinterpret_cast<void*>(&Tramp_ScriptManager_nativeGetEntityLoc)},
                 {"nativeRemoveEntity", "(J)V", reinterpret_cast<void*>(&Tramp_ScriptManager_nativeRemoveEntity)},
@@ -3675,6 +3697,7 @@ bool McpeRuntime::RegisterBlockLauncherNatives(JNIEnv* env64) {
             "Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeOnGraphicsReset",
             "Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeDefineItem",
             "Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeSetFov",
+            "Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeSetWewVisuals",
             "Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeSetMobSkin",
             "Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeGetEntityLoc",
             "Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeRemoveEntity",

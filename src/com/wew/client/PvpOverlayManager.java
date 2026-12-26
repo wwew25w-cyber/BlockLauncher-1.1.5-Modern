@@ -10,6 +10,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -21,6 +22,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.mojang.minecraftpe.MainActivity;
+
 import net.zhuoweizhang.mcpelauncher.host.HostLogManager;
 import net.zhuoweizhang.mcpelauncher.host.NativeHostBridge;
 
@@ -31,9 +34,9 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * In-game PvP HUD, Touch Action Buttons (WEW, F5, ZOOM, SPR), Custom Crosshair,
- * Variant B Touch Modal, and 1-finger Move HUD editor rendered ABOVE NativeActivity's
- * EGL surface via Android WindowManager sub-windows (TYPE_APPLICATION_PANEL, zero special perms).
+ * In-game PvP HUD (FPS, CPS, XYZ, Armor, Clock, Target HUD, Combo, Reach),
+ * Touch Action Buttons (WEW, F5, ZOOM, SPR, M1-M3 Macros), Custom Crosshair,
+ * Variant B Touch Modal, and 1-finger Move HUD editor rendered above NativeActivity.
  */
 public final class PvpOverlayManager {
 
@@ -74,7 +77,7 @@ public final class PvpOverlayManager {
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
 
-    // Layer 1: Fullscreen non-touchable HUD + Crosshair sub-window (becomes touchable only in Move HUD mode)
+    // Layer 1: Fullscreen non-touchable HUD + Crosshair sub-window
     private FrameLayout hudRoot;
     private WindowManager.LayoutParams hudWindowLp;
     private boolean hudWindowAdded = false;
@@ -86,17 +89,29 @@ public final class PvpOverlayManager {
     private TextView hudCoords;
     private TextView hudArmor;
     private TextView hudClock;
+    private TextView hudCombo;
+    private TextView hudReach;
 
-    // Layer 2: Individual compact touchable sub-windows for each floating button
+    // Stage 2: Target HUD Card
+    private LinearLayout hudTargetCard;
+    private TextView targetNameTv;
+    private TextView targetStatsTv;
+    private View targetHpBarFill;
+    private int targetHpBarMaxW = 0;
+
+    // Layer 2: Floating touchable sub-windows
     private TextView btnWew;
     private TextView btnF5;
     private TextView btnZoom;
     private TextView btnSprint;
+    private TextView btnMacro1;
+    private TextView btnMacro2;
+    private TextView btnMacro3;
 
     private final Map<String, HudEntry> hudWidgets = new LinkedHashMap<String, HudEntry>();
     private final Map<String, ButtonWindowEntry> buttonWindows = new LinkedHashMap<String, ButtonWindowEntry>();
 
-    // Layer 3: Variant B Touch Modal sub-window (only attached while open)
+    // Layer 3: Variant B Touch Modal sub-window
     private PvpTouchModal touchModal;
     private WindowManager.LayoutParams modalWindowLp;
     private boolean modalWindowAdded = false;
@@ -112,7 +127,7 @@ public final class PvpOverlayManager {
         public void run() {
             if (!running) return;
             updateLiveHudText();
-            uiHandler.postDelayed(this, 120);
+            uiHandler.postDelayed(this, 100);
         }
     };
 
@@ -142,7 +157,6 @@ public final class PvpOverlayManager {
         View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
         IBinder token = decor != null ? decor.getWindowToken() : null;
         if (token == null) {
-            // Activity window token not ready yet — retry shortly on UI thread
             uiHandler.postDelayed(new Runnable() {
                 @Override
                 public void run() {
@@ -171,12 +185,18 @@ public final class PvpOverlayManager {
             hudCoords = makeHudPill("XYZ 0 0 0");
             hudArmor = makeHudPill("H:-- C:-- L:-- B:--");
             hudClock = makeHudPill("00:00  100%");
+            hudCombo = makeHudPill("COMBO x0");
+            hudReach = makeHudPill("REACH 0.00m");
+            hudTargetCard = buildTargetHudCard();
 
             registerHudWidget("fps", hudFps, 0.015f, 0.025f);
             registerHudWidget("cps", hudCps, 0.135f, 0.025f);
             registerHudWidget("coords", hudCoords, 0.015f, 0.12f);
             registerHudWidget("armor", hudArmor, 0.67f, 0.025f);
             registerHudWidget("clock", hudClock, 0.86f, 0.025f);
+            registerHudWidget("combo", hudCombo, 0.84f, 0.12f);
+            registerHudWidget("reach", hudReach, 0.82f, 0.205f);
+            registerHudWidget("target", hudTargetCard, 0.63f, 0.68f);
 
             moveModeBanner = buildMoveHudBanner();
             moveModeBanner.setVisibility(View.GONE);
@@ -212,14 +232,22 @@ public final class PvpOverlayManager {
             btnZoom = makeCircleActionButton("ZOOM");
             btnSprint = makeCircleActionButton("SPR");
 
+            btnMacro1 = makeMacroPillButton(config.getMacroText(0));
+            btnMacro2 = makeMacroPillButton(config.getMacroText(1));
+            btnMacro3 = makeMacroPillButton(config.getMacroText(2));
+
             registerButtonWindow(token, "btn_wew", btnWew, 0.55f, 0.025f, false);
             registerButtonWindow(token, "btn_f5", btnF5, 0.02f, 0.24f, true);
             registerButtonWindow(token, "btn_zoom", btnZoom, 0.02f, 0.41f, true);
             registerButtonWindow(token, "btn_sprint", btnSprint, 0.02f, 0.58f, true);
 
+            registerButtonWindow(token, "btn_m1", btnMacro1, 0.87f, 0.32f, false);
+            registerButtonWindow(token, "btn_m2", btnMacro2, 0.87f, 0.43f, false);
+            registerButtonWindow(token, "btn_m3", btnMacro3, 0.87f, 0.54f, false);
+
             wireButtonActions();
 
-            // --- Layer 3: Variant B Touch Modal (created now, attached only when opened) ---
+            // --- Layer 3: Variant B Touch Modal ---
             touchModal = new PvpTouchModal(activity, config, new PvpTouchModal.Callbacks() {
                 @Override
                 public void onConfigChanged() {
@@ -263,8 +291,7 @@ public final class PvpOverlayManager {
             });
 
             HostLogManager.appendJavaLog(activity,
-                    "[WEW-HUD] Sub-windows attached above NativeActivity surface (profile="
-                            + config.getActiveProfile() + ")");
+                    "[WEW-HUD] Stage 2 sub-windows attached (profile=" + config.getActiveProfile() + ")");
         } catch (Throwable t) {
             attached = false;
             HostLogManager.appendJavaLog(activity, "[WEW-HUD] attach FAILED: " + t);
@@ -310,6 +337,47 @@ public final class PvpOverlayManager {
         attached = false;
     }
 
+    private LinearLayout buildTargetHudCard() {
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        int p = PvpTheme.dp(activity, 10);
+        card.setPadding(p, PvpTheme.dp(activity, 7), p, PvpTheme.dp(activity, 8));
+        targetHpBarMaxW = PvpTheme.dp(activity, 154);
+
+        LinearLayout topRow = new LinearLayout(activity);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        targetNameTv = new TextView(activity);
+        targetNameTv.setText("Target");
+        targetNameTv.setTextColor(PvpTheme.TEXT_PRIMARY);
+        targetNameTv.setTextSize(12f);
+        targetNameTv.setTypeface(Typeface.DEFAULT_BOLD);
+        targetNameTv.setSingleLine(true);
+        topRow.addView(targetNameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        targetStatsTv = new TextView(activity);
+        targetStatsTv.setText("20 HP  2.5m");
+        targetStatsTv.setTextColor(Color.parseColor("#7DD3FC"));
+        targetStatsTv.setTextSize(10.5f);
+        targetStatsTv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        topRow.addView(targetStatsTv);
+        card.addView(topRow, new LinearLayout.LayoutParams(targetHpBarMaxW, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout barTrack = new FrameLayout(activity);
+        barTrack.setBackground(PvpTheme.makeRoundedBg(activity, Color.parseColor("#33FFFFFF"), 0, 4, 0));
+        LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(targetHpBarMaxW, PvpTheme.dp(activity, 6));
+        trackLp.topMargin = PvpTheme.dp(activity, 5);
+
+        targetHpBarFill = new View(activity);
+        targetHpBarFill.setBackground(PvpTheme.makeGradientBg(
+                activity, PvpTheme.ACCENT_PURPLE, PvpTheme.ACCENT_CYAN, 0, 4, 0));
+        barTrack.addView(targetHpBarFill, new FrameLayout.LayoutParams(targetHpBarMaxW, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        card.addView(barTrack, trackLp);
+        return card;
+    }
+
     private void openModalWindow() {
         if (!attached || modalWindowAdded || touchModal == null) return;
         try {
@@ -349,6 +417,19 @@ public final class PvpOverlayManager {
         tv.setTextSize(11.5f);
         tv.setTypeface(Typeface.DEFAULT_BOLD);
         tv.setGravity(Gravity.CENTER);
+        return tv;
+    }
+
+    private TextView makeMacroPillButton(String label) {
+        TextView tv = new TextView(activity);
+        tv.setText(label);
+        tv.setTextColor(PvpTheme.TEXT_PRIMARY);
+        tv.setTextSize(11.5f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setGravity(Gravity.CENTER);
+        tv.setSingleLine(true);
+        tv.setPadding(PvpTheme.dp(activity, 11), PvpTheme.dp(activity, 7),
+                PvpTheme.dp(activity, 11), PvpTheme.dp(activity, 7));
         return tv;
     }
 
@@ -444,7 +525,6 @@ public final class PvpOverlayManager {
         if (moveModeBanner != null) {
             moveModeBanner.setVisibility(enable ? View.VISIBLE : View.GONE);
         }
-        // Toggle FLAG_NOT_TOUCHABLE on the fullscreen HUD sub-window so HUD pills can be dragged
         if (hudWindowAdded && hudWindowLp != null) {
             if (enable) {
                 hudWindowLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
@@ -460,6 +540,9 @@ public final class PvpOverlayManager {
     private void applyConfig() {
         if (!attached) return;
 
+        // Sync Stage 2 native C++ visual hooks immediately
+        PvpGameState.syncVisualsFromConfig(config);
+
         crosshairView.applyConfig(config);
 
         hudFps.setVisibility(config.isHudFps() ? View.VISIBLE : View.GONE);
@@ -473,12 +556,13 @@ public final class PvpOverlayManager {
         int btnPx = PvpTheme.dp(activity, config.getTouchButtonSizeDp());
         float alpha = Math.max(0.35f, Math.min(1.0f, config.getTouchButtonOpacityPct() / 100f));
 
-        for (TextView pill : new TextView[]{hudFps, hudCps, hudCoords, hudArmor, hudClock}) {
+        for (TextView pill : new TextView[]{hudFps, hudCps, hudCoords, hudArmor, hudClock, hudCombo, hudReach}) {
             pill.setBackground(PvpTheme.makeHudPillBg(activity, moveHudMode));
             pill.setAlpha(moveHudMode ? 1.0f : 0.92f);
         }
+        hudTargetCard.setBackground(PvpTheme.makeHudPillBg(activity, moveHudMode));
+        hudTargetCard.setAlpha(moveHudMode ? 1.0f : 0.94f);
 
-        // Update HUD pill drag listeners
         for (final HudEntry entry : hudWidgets.values()) {
             if (moveHudMode) {
                 entry.view.setClickable(true);
@@ -489,7 +573,6 @@ public final class PvpOverlayManager {
             }
         }
 
-        // Update Button sub-windows visibility, size, and style
         setButtonWindowVisible("btn_wew", true);
         btnWew.setBackground(PvpTheme.makeWewBadgeBg(activity, moveHudMode));
         btnWew.setAlpha(moveHudMode ? 1.0f : Math.max(0.68f, alpha));
@@ -502,6 +585,19 @@ public final class PvpOverlayManager {
 
         setButtonWindowVisible("btn_sprint", config.isSprintButtonEnabled());
         updateCircleButtonWindow("btn_sprint", btnPx, sprintActive, alpha);
+
+        boolean macrosOn = config.isMacrosEnabled();
+        btnMacro1.setText(config.getMacroText(0));
+        btnMacro2.setText(config.getMacroText(1));
+        btnMacro3.setText(config.getMacroText(2));
+        for (String mid : new String[]{"btn_m1", "btn_m2", "btn_m3"}) {
+            setButtonWindowVisible(mid, macrosOn);
+            ButtonWindowEntry b = buttonWindows.get(mid);
+            if (b != null) {
+                b.view.setBackground(PvpTheme.makeHudPillBg(activity, moveHudMode));
+                b.view.setAlpha(moveHudMode ? 1.0f : alpha);
+            }
+        }
 
         syncFovToEngine();
         updateLiveHudText();
@@ -532,6 +628,51 @@ public final class PvpOverlayManager {
             b.lp.height = sizePx;
             try { wm.updateViewLayout(b.view, b.lp); } catch (Throwable ignored) {}
         }
+    }
+
+    private void sendChatMacro(final String text) {
+        if (text == null || text.trim().isEmpty()) return;
+        final String msg = text.trim();
+        // 1. Open MCPE chat screen via KEYCODE_T
+        NativeHostBridge.injectKeySafe(KeyEvent.KEYCODE_T, true);
+        uiHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                NativeHostBridge.injectKeySafe(KeyEvent.KEYCODE_T, false);
+            }
+        }, 35);
+        // 2. Populate MCPE's native textbox with the macro text
+        uiHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (activity instanceof MainActivity) {
+                    try {
+                        ((MainActivity) activity).nativeSetTextboxText(msg);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }, 160);
+        // 3. Submit via Return + Enter key and close soft keyboard
+        uiHandler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (activity instanceof MainActivity) {
+                    try {
+                        ((MainActivity) activity).nativeReturnKeyPressed();
+                        ((MainActivity) activity).dismissHiddenTextbox();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                NativeHostBridge.injectKeySafe(KeyEvent.KEYCODE_ENTER, true);
+                uiHandler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        NativeHostBridge.injectKeySafe(KeyEvent.KEYCODE_ENTER, false);
+                    }
+                }, 35);
+            }
+        }, 230);
     }
 
     private void wireButtonActions() {
@@ -566,6 +707,16 @@ public final class PvpOverlayManager {
                 NativeHostBridge.injectKeySafe(KeyEvent.KEYCODE_CTRL_LEFT, sprintActive);
                 applyConfig();
             }
+        }));
+
+        btnMacro1.setOnTouchListener(makeButtonWindowTouchListener(buttonWindows.get("btn_m1"), new Runnable() {
+            @Override public void run() { sendChatMacro(config.getMacroText(0)); }
+        }));
+        btnMacro2.setOnTouchListener(makeButtonWindowTouchListener(buttonWindows.get("btn_m2"), new Runnable() {
+            @Override public void run() { sendChatMacro(config.getMacroText(1)); }
+        }));
+        btnMacro3.setOnTouchListener(makeButtonWindowTouchListener(buttonWindows.get("btn_m3"), new Runnable() {
+            @Override public void run() { sendChatMacro(config.getMacroText(2)); }
         }));
 
         final ButtonWindowEntry zoomEntry = buttonWindows.get("btn_zoom");
@@ -761,6 +912,8 @@ public final class PvpOverlayManager {
     private void updateLiveHudText() {
         if (!attached) return;
 
+        long now = SystemClock.uptimeMillis();
+
         if (config.isHudFps()) {
             int fps = NativeHostBridge.getLiveFpsSafe();
             hudFps.setText("FPS " + fps);
@@ -818,6 +971,61 @@ public final class PvpOverlayManager {
             } else if (moveHudMode) {
                 hudArmor.setText("H:100% C:88% L:92% B:100%");
             }
+        }
+
+        // Stage 2: Target HUD
+        boolean hasTarget = inWorld && PvpGameState.targetEntId != 0L
+                && (now - PvpGameState.lastTargetUpdateMs) < 4000L;
+        if (config.isHudTarget() && (hasTarget || moveHudMode)) {
+            hudTargetCard.setVisibility(View.VISIBLE);
+            if (hasTarget) {
+                String name = PvpGameState.targetName;
+                if (name == null || name.isEmpty()) name = "Target";
+                int hp = Math.max(0, PvpGameState.targetHp);
+                int maxHp = Math.max(1, PvpGameState.targetMaxHp);
+                targetNameTv.setText(name);
+                targetStatsTv.setText(String.format(Locale.US, "%d/%d HP  %.1fm", hp, maxHp, PvpGameState.targetDist));
+                int barW = Math.max(PvpTheme.dp(activity, 4), Math.round(targetHpBarMaxW * Math.min(1f, hp / (float) maxHp)));
+                ViewGroup.LayoutParams lp = targetHpBarFill.getLayoutParams();
+                if (lp.width != barW) {
+                    lp.width = barW;
+                    targetHpBarFill.setLayoutParams(lp);
+                }
+            } else {
+                targetNameTv.setText("StevePvP");
+                targetStatsTv.setText("16/20 HP  2.7m");
+                ViewGroup.LayoutParams lp = targetHpBarFill.getLayoutParams();
+                int barW = Math.round(targetHpBarMaxW * 0.8f);
+                if (lp.width != barW) {
+                    lp.width = barW;
+                    targetHpBarFill.setLayoutParams(lp);
+                }
+            }
+        } else {
+            hudTargetCard.setVisibility(View.GONE);
+        }
+
+        // Stage 2: Combo Counter
+        boolean hasCombo = inWorld && PvpGameState.comboCount > 0
+                && (now - PvpGameState.lastComboHitMs) <= 3500L;
+        if (config.isHudCombo() && (hasCombo || moveHudMode)) {
+            hudCombo.setVisibility(View.VISIBLE);
+            int c = hasCombo ? PvpGameState.comboCount : 4;
+            hudCombo.setText("COMBO x" + c);
+            hudCombo.setTextColor(c >= 3 ? Color.parseColor("#FDE047") : Color.parseColor("#7DD3FC"));
+        } else {
+            hudCombo.setVisibility(View.GONE);
+        }
+
+        // Stage 2: Reach Display
+        boolean hasReach = inWorld && PvpGameState.lastReachBlocks > 0f
+                && (now - PvpGameState.lastReachTimeMs) < 4000L;
+        if (config.isHudReach() && (hasReach || moveHudMode)) {
+            hudReach.setVisibility(View.VISIBLE);
+            float r = hasReach ? PvpGameState.lastReachBlocks : 2.84f;
+            hudReach.setText(String.format(Locale.US, "REACH %.2fm", r));
+        } else {
+            hudReach.setVisibility(View.GONE);
         }
 
         if (config.isHudClockBattery()) {
