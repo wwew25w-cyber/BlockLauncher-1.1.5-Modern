@@ -85,18 +85,7 @@ static float hook_getLightningLevel(void* self, float a) {
     return orig_getLightningLevel ? orig_getLightningLevel(self, a) : 0.0f;
 }
 
-// 6. Custom Hit Color: MobRenderer::_getOverlayColor(Entity&, float) const
-static Color (*orig_getOverlayColor)(void*, void*, float) = nullptr;
-static Color hook_getOverlayColor(void* self, void* ent, float partialTicks) {
-    Color c = orig_getOverlayColor ? orig_getOverlayColor(self, ent, partialTicks) : Color{0, 0, 0, 0};
-    if (g_hit_color_on && c.a > 0.01f) {
-        c.r = g_hit_r;
-        c.g = g_hit_g;
-        c.b = g_hit_b;
-        c.a = g_hit_a;
-    }
-    return c;
-}
+// 6. Custom Hit Color is intercepted at GPU GLES uniform level (thunks_egl_gles.cpp)
 
 static void* resolveSym(void* handle, const char* name) {
     void* p = handle ? dlsym(handle, name) : nullptr;
@@ -181,15 +170,8 @@ void wew_pvp_setup_hooks(void* mcpelibhandle) {
         WEW_LOG("hook Weather::getLightningLevel: MISS");
     }
 
-    // 6. Custom Hit Color
-    sym = resolveSym(mcpelibhandle, "_ZNK11MobRenderer16_getOverlayColorER6Entityf");
-    if (!sym) sym = resolveSym(mcpelibhandle, "_ZNK14EntityRenderer16_getOverlayColorER6Entityf");
-    if (sym) {
-        mcpelauncher_hook(sym, (void*) &hook_getOverlayColor, (void**) &orig_getOverlayColor);
-        WEW_LOG("hook _getOverlayColor: OK (%p)", sym);
-    } else {
-        WEW_LOG("hook _getOverlayColor: MISS");
-    }
+    // 6. Custom Hit Color is now intercepted at GPU GLES level (OVERLAY_COLOR shader uniform in thunks_egl_gles.cpp)
+    WEW_LOG("Custom Hit Color: delegated to GPU OVERLAY_COLOR uniform interceptor");
 }
 
 JNIEXPORT void JNICALL Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeSetWewVisuals

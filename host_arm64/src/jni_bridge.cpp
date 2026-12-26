@@ -208,4 +208,11 @@ Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeInjectKey(
     if (a) a->QueueSyntheticKey(static_cast<int32_t>(keyCode), down == JNI_TRUE);
 }
 
+JNIEXPORT void JNICALL
+Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeSetHitColor(
+        JNIEnv* /*env*/, jclass /*clazz*/, jboolean enabled, jint argb) {
+    auto* egl = blhost::McpeRuntime::Instance().EglGles();
+    if (egl) egl->SetCustomHitColor(enabled == JNI_TRUE, static_cast<uint32_t>(argb));
+}
+
 }  // extern "C"

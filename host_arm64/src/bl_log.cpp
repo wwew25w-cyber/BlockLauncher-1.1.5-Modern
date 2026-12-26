@@ -162,11 +162,18 @@ void NativeCrashHandler(int sig, siginfo_t* info, void* uctx_void) {
 
 void InitLogger(const std::string& log_dir) {
     mkdir(log_dir.c_str(), 0755);
+    static bool process_log_reset = false;
     {
         std::lock_guard<std::mutex> lock(g_log_mutex);
         g_log_file_path = log_dir + "/bl_host.log";
         std::string crash_path = log_dir + "/last_crash.log";
         snprintf(g_crash_file_path, sizeof(g_crash_file_path), "%s", crash_path.c_str());
+        if (!process_log_reset) {
+            process_log_reset = true;
+            g_log_ring.clear();
+            int fd = open(g_log_file_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd >= 0) close(fd);
+        }
     }
     InstallCrashHandler();
     LogInfo("Logger initialized in %s", log_dir.c_str());

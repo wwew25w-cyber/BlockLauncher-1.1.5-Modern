@@ -814,7 +814,9 @@ public class ScriptManager {
 		// this is called
 		// call it before the first frame renders
 
-		ContextFactory.initGlobal(new BlockContextFactory());
+		if (!ContextFactory.hasExplicitGlobal()) {
+			ContextFactory.initGlobal(new BlockContextFactory());
+		}
 		NativeJavaMethod.setMethodWatcher(new MyMethodWatcher());
 		requestReloadAllScripts = true;
 		nativeRequestFrameCallback();

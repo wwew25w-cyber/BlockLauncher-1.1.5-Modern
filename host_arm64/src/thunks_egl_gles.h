@@ -35,6 +35,11 @@ public:
     uint64_t SwapCount() const { return swap_count_; }
     int LiveFps() const { return live_fps_.load(std::memory_order_relaxed); }
 
+    void SetCustomHitColor(bool enabled, uint32_t argb) {
+        hit_color_argb_.store(argb, std::memory_order_relaxed);
+        hit_color_enabled_.store(enabled, std::memory_order_relaxed);
+    }
+
 private:
     struct MappedBufferInfo {
         uint32_t guest_ptr = 0;
@@ -64,6 +69,13 @@ private:
     uint64_t fps_window_start_ns_ = 0;
     uint32_t fps_window_frames_ = 0;
     std::atomic<int> live_fps_{0};
+
+    // GPU-level Custom Hit Color (intercepts MCPE entity shader OVERLAY_COLOR uniform)
+    std::unordered_map<GLuint, GLint> overlay_color_locs_;
+    GLuint current_program_ = 0;
+    GLint current_overlay_loc_ = -1;
+    std::atomic<bool> hit_color_enabled_{false};
+    std::atomic<uint32_t> hit_color_argb_{0xFF38BDF8u};
 };
 
 }  // namespace blhost

@@ -182,6 +182,14 @@ public final class NativeHostBridge {
         }
     }
 
+    public static void setHitColorSafe(boolean enabled, int argb) {
+        if (!loaded) return;
+        try {
+            nativeSetHitColor(enabled, argb);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static native void nativeInit(String logDir);
     private static native String nativeRunSelfTest(String mcpeLibDir);
     private static native String nativeRunStage2Test(String mcpeLibDir, String blArm32Dir);
@@ -202,4 +210,5 @@ public final class NativeHostBridge {
     private static native int nativeGetPeakCps();
     private static native void nativeResetPeakCps();
     private static native void nativeInjectKey(int keyCode, boolean down);
+    private static native void nativeSetHitColor(boolean enabled, int argb);
 }

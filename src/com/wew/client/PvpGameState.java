@@ -231,7 +231,12 @@ public final class PvpGameState {
             if (comboCount > 0 && (now - lastComboHitMs) > 3500L) {
                 comboCount = 0;
             }
+            boolean wasInWorld = inWorld;
             inWorld = true;
+            if (!wasInWorld) {
+                fovDirty = true;
+                visualsDirty = true;
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -247,16 +252,14 @@ public final class PvpGameState {
         lastComboHitMs = 0L;
         lastReachTimeMs = 0L;
         visualsDirty = true;
+        fovDirty = true;
         for (int i = 0; i < 4; i++) {
             armorIds[i] = 0;
             armorDamages[i] = 0;
         }
         try {
-            if (fovOverride) {
-                fovOverride = false;
-                fovDirty = false;
-                ScriptManager.nativeSetFov(0f, false);
-            }
+            // Reset engine FOV while in menu, but keep fovOverride/fovValue so next world re-applies it
+            ScriptManager.nativeSetFov(0f, false);
         } catch (Throwable ignored) {
         }
     }

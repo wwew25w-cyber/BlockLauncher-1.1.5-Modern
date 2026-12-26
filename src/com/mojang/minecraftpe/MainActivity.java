@@ -385,24 +385,29 @@ public class MainActivity extends NativeActivity {
 
 			if (!safeMode && net.zhuoweizhang.mcpelauncher.host.NativeHostBridge.isBlLoadedSafe()) {
 				try {
-					net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
-							"Stage 5: Calling ScriptManager.nativePrePatch()...");
-					ScriptManager.nativePrePatch(false, this, false);
-					if (Utils.getPrefs(0).getBoolean("zz_desktop_gui", false)) {
-						ScriptManager.nativeModPESetDesktopGui(true);
-					}
-					if (Utils.getPrefs(0).getBoolean("zz_script_enable", true)) {
+					if (!ScriptManager.scriptingInitialized) {
 						net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
-								"Stage 5: Calling ScriptManager.init()...");
-						ScriptManager.init(this);
-						if (ScriptManager.modPkgTexturePack != null) {
-							textureOverrides.add(ScriptManager.modPkgTexturePack);
+								"Stage 5: Calling ScriptManager.nativePrePatch()...");
+						ScriptManager.nativePrePatch(false, this, false);
+						if (Utils.getPrefs(0).getBoolean("zz_desktop_gui", false)) {
+							ScriptManager.nativeModPESetDesktopGui(true);
 						}
+						if (Utils.getPrefs(0).getBoolean("zz_script_enable", true)) {
+							net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
+									"Stage 5: Calling ScriptManager.init()...");
+							ScriptManager.init(this);
+							if (ScriptManager.modPkgTexturePack != null) {
+								textureOverrides.add(ScriptManager.modPkgTexturePack);
+							}
+						} else {
+							ScriptManager.loadEnabledScriptsNames(this);
+						}
+						net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
+								"Stage 5: BlockLauncher nativePrePatch + ScriptManager.init COMPLETE!");
 					} else {
-						ScriptManager.loadEnabledScriptsNames(this);
+						net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
+								"Stage 5: ScriptManager already initialized in this process, skipping duplicate init.");
 					}
-					net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
-							"Stage 5: BlockLauncher nativePrePatch + ScriptManager.init COMPLETE!");
 				} catch (Throwable t) {
 					t.printStackTrace();
 					net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,

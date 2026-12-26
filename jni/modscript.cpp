@@ -785,7 +785,8 @@ JNIEXPORT void JNICALL Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeSe
 static volatile bool bl_fov_override = false;
 
 float bl_LevelRenderer_getFov_hook(void* levelRenderer, float datFloat, int datBoolean) {
-	if (bl_fov_override) return bl_newfov;
+	// datBoolean == applyEffects: 1 for 3D world camera, 0 for first-person hand/item pass
+	if (bl_fov_override && datBoolean != 0) return bl_newfov;
 	return bl_LevelRenderer_getFov_real(levelRenderer, datFloat, datBoolean);
 }
 

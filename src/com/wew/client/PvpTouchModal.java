@@ -410,14 +410,22 @@ public final class PvpTouchModal {
                         @Override public void onToggle(boolean v) { config.setCustomFovEnabled(v); notifyChanged(); }
                     }),
                     makeSliderCard("Угол FOV", config.getCustomFov(), 60, 110, "°", new SliderHandler() {
-                        @Override public void onValue(int val) { config.setCustomFov(val); notifyChanged(); }
+                        @Override public void onValue(int val) {
+                            config.setCustomFov(val);
+                            if (!config.isCustomFovEnabled()) {
+                                config.setCustomFovEnabled(true);
+                            }
+                            notifyChanged();
+                        }
+                    }, new Runnable() {
+                        @Override public void run() { renderActiveTab(); }
                     })
             );
             addTwoColumnRow(
-                    makeSliderCard("Сила Zoom (FOV)", config.getZoomFov(), 15, 45, "°", new SliderHandler() {
+                    makeSliderCard("Zoom (кнопка ZOOM)", config.getZoomFov(), 15, 45, "°", new SliderHandler() {
                         @Override public void onValue(int val) { config.setZoomFov(val); notifyChanged(); }
                     }),
-                    makeInfoCard("C++ Движок", "Все визуалы работают локально без лагов")
+                    makeInfoCard("GPU + C++ Движок", "Все визуалы и Hit Color работают без лагов")
             );
         } else if (activeTab == TAB_TOUCH) {
             addTwoColumnRow(
@@ -684,6 +692,11 @@ public final class PvpTouchModal {
 
     private View makeSliderCard(final String title, int initial, final int min, int max,
                                 final String suffix, final SliderHandler handler) {
+        return makeSliderCard(title, initial, min, max, suffix, handler, null);
+    }
+
+    private View makeSliderCard(final String title, int initial, final int min, int max,
+                                final String suffix, final SliderHandler handler, final Runnable onRelease) {
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
         int p = PvpTheme.dp(activity, 12);
@@ -719,7 +732,9 @@ public final class PvpTouchModal {
                 if (fromUser) handler.onValue(val);
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {
+                if (onRelease != null) onRelease.run();
+            }
         });
         card.addView(sb, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));

@@ -540,8 +540,9 @@ public final class PvpOverlayManager {
     private void applyConfig() {
         if (!attached) return;
 
-        // Sync Stage 2 native C++ visual hooks immediately
+        // Sync Stage 2 native C++ visual hooks + GPU Custom Hit Color immediately
         PvpGameState.syncVisualsFromConfig(config);
+        NativeHostBridge.setHitColorSafe(config.isCustomHitColorOn(), config.getHitColor());
 
         crosshairView.applyConfig(config);
 

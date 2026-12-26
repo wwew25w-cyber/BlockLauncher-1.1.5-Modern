@@ -503,10 +503,32 @@ void EglGlesBridge::RegisterGlesThunks() {
     RegisterGlThunk("glAttachShader", [](GuestCpu& c) { ::glAttachShader(ArgU32(c, 0), ArgU32(c, 1)); return true; });
     RegisterGlThunk("glDetachShader", [](GuestCpu& c) { ::glDetachShader(ArgU32(c, 0), ArgU32(c, 1)); return true; });
     RegisterGlThunk("glCompileShader", [](GuestCpu& c) { ::glCompileShader(ArgU32(c, 0)); return true; });
-    RegisterGlThunk("glDeleteProgram", [](GuestCpu& c) { ::glDeleteProgram(ArgU32(c, 0)); return true; });
+    RegisterGlThunk("glDeleteProgram", [this](GuestCpu& c) {
+        GLuint prog = ArgU32(c, 0);
+        {
+            std::lock_guard<std::mutex> lk(mutex_);
+            overlay_color_locs_.erase(prog);
+            if (current_program_ == prog) {
+                current_program_ = 0;
+                current_overlay_loc_ = -1;
+            }
+        }
+        ::glDeleteProgram(prog);
+        return true;
+    });
     RegisterGlThunk("glDeleteShader", [](GuestCpu& c) { ::glDeleteShader(ArgU32(c, 0)); return true; });
     RegisterGlThunk("glLinkProgram", [](GuestCpu& c) { ::glLinkProgram(ArgU32(c, 0)); return true; });
-    RegisterGlThunk("glUseProgram", [](GuestCpu& c) { ::glUseProgram(ArgU32(c, 0)); return true; });
+    RegisterGlThunk("glUseProgram", [this](GuestCpu& c) {
+        GLuint prog = ArgU32(c, 0);
+        ::glUseProgram(prog);
+        {
+            std::lock_guard<std::mutex> lk(mutex_);
+            current_program_ = prog;
+            auto it = overlay_color_locs_.find(prog);
+            current_overlay_loc_ = (it != overlay_color_locs_.end()) ? it->second : -1;
+        }
+        return true;
+    });
     RegisterGlThunk("glValidateProgram", [](GuestCpu& c) { ::glValidateProgram(ArgU32(c, 0)); return true; });
     RegisterGlThunk("glReleaseShaderCompiler", [](GuestCpu&) { ::glReleaseShaderCompiler(); return true; });
     RegisterGlThunk("glBindAttribLocation", [](GuestCpu& c) {
@@ -538,14 +560,46 @@ void EglGlesBridge::RegisterGlesThunks() {
         c.Regs()[0] = static_cast<uint32_t>(::glGetAttribLocation(ArgU32(c, 0), GuestCStrPtr(c, ArgU32(c, 1))));
         return true;
     });
-    RegisterGlThunk("glGetUniformLocation", [](GuestCpu& c) {
-        c.Regs()[0] = static_cast<uint32_t>(::glGetUniformLocation(ArgU32(c, 0), GuestCStrPtr(c, ArgU32(c, 1))));
+    RegisterGlThunk("glGetUniformLocation", [this](GuestCpu& c) {
+        GLuint prog = ArgU32(c, 0);
+        const char* name = GuestCStrPtr(c, ArgU32(c, 1));
+        GLint loc = ::glGetUniformLocation(prog, name);
+        if (loc >= 0 && name && std::strstr(name, "OVERLAY_COLOR") != nullptr) {
+            std::lock_guard<std::mutex> lk(mutex_);
+            overlay_color_locs_[prog] = loc;
+            if (current_program_ == prog) {
+                current_overlay_loc_ = loc;
+            }
+            static int logged_count = 0;
+            if (logged_count < 8) {
+                ++logged_count;
+                LogInfo("[WEW-GL] Tracked uniform '%s' prog=%u loc=%d", name, prog, loc);
+            }
+        }
+        c.Regs()[0] = static_cast<uint32_t>(loc);
         return true;
     });
     RegisterGlThunk("glUniform1f", [](GuestCpu& c) { ::glUniform1f(ArgI32(c, 0), ArgF32(c, 1)); return true; });
     RegisterGlThunk("glUniform2f", [](GuestCpu& c) { ::glUniform2f(ArgI32(c, 0), ArgF32(c, 1), ArgF32(c, 2)); return true; });
     RegisterGlThunk("glUniform3f", [](GuestCpu& c) { ::glUniform3f(ArgI32(c, 0), ArgF32(c, 1), ArgF32(c, 2), ArgF32(c, 3)); return true; });
-    RegisterGlThunk("glUniform4f", [](GuestCpu& c) { ::glUniform4f(ArgI32(c, 0), ArgF32(c, 1), ArgF32(c, 2), ArgF32(c, 3), ArgF32(c, 4)); return true; });
+    RegisterGlThunk("glUniform4f", [this](GuestCpu& c) {
+        GLint loc = ArgI32(c, 0);
+        GLfloat r = ArgF32(c, 1), g = ArgF32(c, 2), b = ArgF32(c, 3), a = ArgF32(c, 4);
+        if (loc >= 0 && loc == current_overlay_loc_ && hit_color_enabled_.load(std::memory_order_relaxed)) {
+            if (r > 0.50f && g < 0.25f && b < 0.25f && a > 0.05f) {
+                uint32_t col = hit_color_argb_.load(std::memory_order_relaxed);
+                r = static_cast<float>((col >> 16) & 0xFFu) / 255.0f;
+                g = static_cast<float>((col >> 8) & 0xFFu) / 255.0f;
+                b = static_cast<float>(col & 0xFFu) / 255.0f;
+                static std::atomic<bool> logged_4f{false};
+                if (!logged_4f.exchange(true, std::memory_order_relaxed)) {
+                    LogInfo("[WEW-GL] Custom Hit Color applied via glUniform4f (argb=0x%08x, a=%.2f)", col, a);
+                }
+            }
+        }
+        ::glUniform4f(loc, r, g, b, a);
+        return true;
+    });
     RegisterGlThunk("glUniform1i", [](GuestCpu& c) { ::glUniform1i(ArgI32(c, 0), ArgI32(c, 1)); return true; });
     RegisterGlThunk("glUniform2i", [](GuestCpu& c) { ::glUniform2i(ArgI32(c, 0), ArgI32(c, 1), ArgI32(c, 2)); return true; });
     RegisterGlThunk("glUniform3i", [](GuestCpu& c) { ::glUniform3i(ArgI32(c, 0), ArgI32(c, 1), ArgI32(c, 2), ArgI32(c, 3)); return true; });
@@ -553,7 +607,29 @@ void EglGlesBridge::RegisterGlesThunks() {
     RegisterGlThunk("glUniform1fv", [](GuestCpu& c) { ::glUniform1fv(ArgI32(c, 0), ArgI32(c, 1), static_cast<const GLfloat*>(ConstGuestPtr(c, ArgU32(c, 2)))); return true; });
     RegisterGlThunk("glUniform2fv", [](GuestCpu& c) { ::glUniform2fv(ArgI32(c, 0), ArgI32(c, 1), static_cast<const GLfloat*>(ConstGuestPtr(c, ArgU32(c, 2)))); return true; });
     RegisterGlThunk("glUniform3fv", [](GuestCpu& c) { ::glUniform3fv(ArgI32(c, 0), ArgI32(c, 1), static_cast<const GLfloat*>(ConstGuestPtr(c, ArgU32(c, 2)))); return true; });
-    RegisterGlThunk("glUniform4fv", [](GuestCpu& c) { ::glUniform4fv(ArgI32(c, 0), ArgI32(c, 1), static_cast<const GLfloat*>(ConstGuestPtr(c, ArgU32(c, 2)))); return true; });
+    RegisterGlThunk("glUniform4fv", [this](GuestCpu& c) {
+        GLint loc = ArgI32(c, 0);
+        GLsizei count = ArgI32(c, 1);
+        const GLfloat* ptr = static_cast<const GLfloat*>(ConstGuestPtr(c, ArgU32(c, 2)));
+        if (loc >= 0 && loc == current_overlay_loc_ && count == 1 && ptr &&
+            hit_color_enabled_.load(std::memory_order_relaxed)) {
+            GLfloat v[4] = {ptr[0], ptr[1], ptr[2], ptr[3]};
+            if (v[0] > 0.50f && v[1] < 0.25f && v[2] < 0.25f && v[3] > 0.05f) {
+                uint32_t col = hit_color_argb_.load(std::memory_order_relaxed);
+                v[0] = static_cast<float>((col >> 16) & 0xFFu) / 255.0f;
+                v[1] = static_cast<float>((col >> 8) & 0xFFu) / 255.0f;
+                v[2] = static_cast<float>(col & 0xFFu) / 255.0f;
+                static std::atomic<bool> logged_4fv{false};
+                if (!logged_4fv.exchange(true, std::memory_order_relaxed)) {
+                    LogInfo("[WEW-GL] Custom Hit Color applied via glUniform4fv (argb=0x%08x, a=%.2f)", col, v[3]);
+                }
+                ::glUniform4fv(loc, 1, v);
+                return true;
+            }
+        }
+        ::glUniform4fv(loc, count, ptr);
+        return true;
+    });
     RegisterGlThunk("glUniform1iv", [](GuestCpu& c) { ::glUniform1iv(ArgI32(c, 0), ArgI32(c, 1), static_cast<const GLint*>(ConstGuestPtr(c, ArgU32(c, 2)))); return true; });
     RegisterGlThunk("glUniform2iv", [](GuestCpu& c) { ::glUniform2iv(ArgI32(c, 0), ArgI32(c, 1), static_cast<const GLint*>(ConstGuestPtr(c, ArgU32(c, 2)))); return true; });
     RegisterGlThunk("glUniform3iv", [](GuestCpu& c) { ::glUniform3iv(ArgI32(c, 0), ArgI32(c, 1), static_cast<const GLint*>(ConstGuestPtr(c, ArgU32(c, 2)))); return true; });
