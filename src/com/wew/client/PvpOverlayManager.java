@@ -560,13 +560,18 @@ public final class PvpOverlayManager {
 
         int btnPx = PvpTheme.dp(activity, config.getTouchButtonSizeDp());
         float alpha = Math.max(0.35f, Math.min(1.0f, config.getTouchButtonOpacityPct() / 100f));
+        int hudStyle = config.getHudStyle();
+        float hudFontSp = (float) config.getHudTextSizeSp();
+        float hudAlpha = Math.max(0.30f, Math.min(1.0f, config.getHudOpacityPct() / 100f));
 
         for (TextView pill : new TextView[]{hudFps, hudCps, hudCoords, hudArmor, hudClock, hudCombo, hudReach}) {
-            pill.setBackground(PvpTheme.makeHudPillBg(activity, moveHudMode));
-            pill.setAlpha(moveHudMode ? 1.0f : 0.92f);
+            pill.setBackground(PvpTheme.makeHudPillBg(activity, moveHudMode, hudStyle));
+            pill.setTextSize(hudFontSp);
+            pill.setShadowLayer(hudStyle == PvpConfig.HUD_STYLE_MINIMAL ? 3f : 0f, 1.5f, 1.5f, Color.BLACK);
+            pill.setAlpha(moveHudMode ? 1.0f : hudAlpha);
         }
-        hudTargetCard.setBackground(PvpTheme.makeHudPillBg(activity, moveHudMode));
-        hudTargetCard.setAlpha(moveHudMode ? 1.0f : 0.94f);
+        hudTargetCard.setBackground(PvpTheme.makeHudPillBg(activity, moveHudMode, hudStyle));
+        hudTargetCard.setAlpha(moveHudMode ? 1.0f : Math.max(0.55f, hudAlpha));
         if (targetStatsTv != null) targetStatsTv.setTextColor(PvpTheme.ACCENT_SOFT);
         if (targetHpBarFill != null) {
             targetHpBarFill.setBackground(PvpTheme.makeGradientBg(
@@ -631,7 +636,7 @@ public final class PvpOverlayManager {
     private void updateCircleButtonWindow(String id, int sizePx, boolean active, float alpha) {
         ButtonWindowEntry b = buttonWindows.get(id);
         if (b == null) return;
-        b.view.setBackground(PvpTheme.makeCircleButtonBg(activity, active, moveHudMode));
+        b.view.setBackground(PvpTheme.makeActionButtonBg(activity, active, moveHudMode, config.getTouchButtonShape()));
         b.view.setTextColor(active ? Color.parseColor("#FFFFFF") : PvpTheme.TEXT_PRIMARY);
         b.view.setAlpha(moveHudMode ? 1.0f : alpha);
         if (b.added && (b.lp.width != sizePx || b.lp.height != sizePx)) {

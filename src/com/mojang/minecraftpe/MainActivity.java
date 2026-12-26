@@ -427,8 +427,15 @@ public class MainActivity extends NativeActivity {
 			try {
 				com.wew.client.PvpConfig wewCfg = new com.wew.client.PvpConfig(this);
 				com.wew.client.PvpTheme.applyTheme(wewCfg.getThemeIndex());
-				net.zhuoweizhang.mcpelauncher.host.NativeHostBridge.setWewMcpeUiEnabledSafe(wewCfg.isWewMcpeUiEnabled());
+				boolean wewUiOn = wewCfg.isWewMcpeUiEnabled();
+				net.zhuoweizhang.mcpelauncher.host.NativeHostBridge.setWewMcpeUiEnabledSafe(wewUiOn);
 				net.zhuoweizhang.mcpelauncher.host.NativeHostBridge.setCameraAntiJumpSafe(wewCfg.isCameraAntiJumpEnabled());
+				if (wewUiOn) {
+					String uiCacheDir = com.wew.client.WewMcpeThemePatcher.ensureCacheReady(this, wewCfg.getThemeIndex());
+					net.zhuoweizhang.mcpelauncher.host.NativeHostBridge.setWewUiCacheDirSafe(uiCacheDir);
+				} else {
+					net.zhuoweizhang.mcpelauncher.host.NativeHostBridge.setWewUiCacheDirSafe("");
+				}
 			} catch (Throwable ignored) {}
 
 			net.zhuoweizhang.mcpelauncher.host.HostLogManager.appendJavaLog(this,
@@ -1215,9 +1222,10 @@ public class MainActivity extends NativeActivity {
 				}
 			}
 
-			// WEW CLIENT Stage 3: Built-in Dark Crimson UI override for MCPE 1.1.5
+			// WEW CLIENT Stage 3+4: Built-in Dark Crimson UI override for MCPE 1.1.5
 			try {
-				if (new com.wew.client.PvpConfig(this).isWewMcpeUiEnabled() && name != null) {
+				com.wew.client.PvpConfig wewCfg = new com.wew.client.PvpConfig(this);
+				if (wewCfg.isWewMcpeUiEnabled() && name != null) {
 					String clean = name.replace('\\', '/');
 					while (clean.startsWith("/")) clean = clean.substring(1);
 					if (clean.startsWith("assets/")) clean = clean.substring(7);
@@ -1233,6 +1241,15 @@ public class MainActivity extends NativeActivity {
 					}
 					if (ov != null) {
 						return ov;
+					}
+					File cacheDir = com.wew.client.WewMcpeThemePatcher.getCacheDir(this, wewCfg.getThemeIndex());
+					File cached = new File(cacheDir, clean);
+					if (!cached.exists() && !clean.startsWith("resource_packs/")) {
+						cached = new File(cacheDir, "resource_packs/vanilla/" + clean);
+					}
+					if (cached.exists() && cached.isFile()) {
+						if (lengthOut != null) lengthOut[0] = cached.length();
+						return new FileInputStream(cached);
 					}
 				}
 			} catch (Throwable ignored) {}

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 
@@ -36,50 +37,71 @@ std::string NormalizeAssetRelPath(const std::string& p) {
     return s;
 }
 
-// Safely recolors standard dark-on-light text variables in MCPE 1.1.5's real _global_variables.json
-// so labels remain crisp pearl-white / soft rose on our Dark Crimson buttons & dialogs.
+bool ReadHostFileBytes(const std::string& path, std::vector<uint8_t>& out) {
+    FILE* fp = std::fopen(path.c_str(), "rb");
+    if (!fp) return false;
+    if (std::fseek(fp, 0, SEEK_END) != 0) {
+        std::fclose(fp);
+        return false;
+    }
+    long sz = std::ftell(fp);
+    if (sz <= 0 || sz > 16 * 1024 * 1024) {
+        std::fclose(fp);
+        return false;
+    }
+    std::rewind(fp);
+    out.resize(static_cast<size_t>(sz));
+    size_t got = std::fread(out.data(), 1, static_cast<size_t>(sz), fp);
+    std::fclose(fp);
+    out.resize(got);
+    return got > 0;
+}
+
+// Safely brightens EVERY dark *_text_color variable in MCPE 1.1.5's real _global_variables.json
+// so labels on Dark Crimson buttons, tabs, dialogs, and settings stay crisp pearl-white / soft rose.
 void PatchGlobalVariablesJson(std::vector<uint8_t>& data) {
     if (data.empty()) return;
     std::string text(reinterpret_cast<const char*>(data.data()), data.size());
 
-    struct ColorOverride {
-        const char* key;
-        const char* rgb;
-    };
-    static const ColorOverride kOverrides[] = {
-        {"\"$light_button_default_text_color\"", "[ 0.97, 0.95, 0.96 ]"},
-        {"\"$light_button_hover_text_color\"", "[ 1.0, 0.78, 0.83 ]"},
-        {"\"$light_button_pressed_text_color\"", "[ 1.0, 1.0, 1.0 ]"},
-        {"\"$light_button_locked_text_color\"", "[ 0.52, 0.44, 0.48 ]"},
-        {"\"$dark_button_default_text_color\"", "[ 0.96, 0.94, 0.95 ]"},
-        {"\"$dark_button_hover_text_color\"", "[ 1.0, 0.78, 0.83 ]"},
-        {"\"$dark_button_pressed_text_color\"", "[ 1.0, 1.0, 1.0 ]"},
-        {"\"$title_text_color\"", "[ 0.98, 0.95, 0.96 ]"},
-        {"\"$main_header_text_color\"", "[ 0.99, 0.95, 0.96 ]"},
-        {"\"$body_text_color\"", "[ 0.92, 0.88, 0.90 ]"},
-        {"\"$generic_button_text_color\"", "[ 0.97, 0.95, 0.96 ]"},
-        {"\"$generic_button_hover_text_color\"", "[ 1.0, 0.78, 0.83 ]"},
-        {"\"$generic_button_pressed_text_color\"", "[ 1.0, 1.0, 1.0 ]"},
-    };
-
+    std::string out;
+    out.reserve(text.size() + 256);
     int patched = 0;
-    for (const auto& ov : kOverrides) {
-        size_t pos = text.find(ov.key);
-        if (pos == std::string::npos) continue;
-        size_t colon = text.find(':', pos + std::strlen(ov.key));
-        if (colon == std::string::npos) continue;
-        size_t line_end = text.find('\n', colon);
-        if (line_end == std::string::npos) line_end = text.size();
-        size_t lbr = text.find('[', colon);
-        if (lbr == std::string::npos || lbr > line_end) continue;
-        size_t rbr = text.find(']', lbr);
-        if (rbr == std::string::npos || rbr > line_end) continue;
-        text.replace(lbr, rbr - lbr + 1, ov.rgb);
-        ++patched;
+    size_t start = 0;
+    while (start < text.size()) {
+        size_t nl = text.find('\n', start);
+        size_t end = (nl == std::string::npos) ? text.size() : (nl + 1);
+        std::string line = text.substr(start, end - start);
+        start = end;
+
+        bool is_text_color = (line.find("text_color") != std::string::npos)
+                          && (line.find("shadow") == std::string::npos)
+                          && (line.find("locked") == std::string::npos)
+                          && (line.find("disabled") == std::string::npos);
+        if (is_text_color) {
+            size_t colon = line.find(':');
+            size_t lbr = (colon != std::string::npos) ? line.find('[', colon) : std::string::npos;
+            size_t rbr = (lbr != std::string::npos) ? line.find(']', lbr) : std::string::npos;
+            if (lbr != std::string::npos && rbr != std::string::npos) {
+                float r = 1.0f, g = 1.0f, b = 1.0f;
+                std::string inner = line.substr(lbr + 1, rbr - lbr - 1);
+                if (std::sscanf(inner.c_str(), " %f , %f , %f", &r, &g, &b) == 3) {
+                    float luma = 0.30f * r + 0.59f * g + 0.11f * b;
+                    if (luma < 0.58f) {
+                        const char* repl = (line.find("hover") != std::string::npos)
+                                ? "[ 1.0, 0.78, 0.83 ]"
+                                : "[ 0.97, 0.95, 0.96 ]";
+                        line.replace(lbr, rbr - lbr + 1, repl);
+                        ++patched;
+                    }
+                }
+            }
+        }
+        out += line;
     }
+
     if (patched > 0) {
-        data.assign(text.begin(), text.end());
-        LogInfo("[WEW-UI] Patched %d text color variables in _global_variables.json", patched);
+        data.assign(out.begin(), out.end());
+        LogInfo("[WEW-UI] Patched %d dark text_color variables in _global_variables.json", patched);
     }
 }
 
@@ -439,33 +461,64 @@ void AndroidBridge::RegisterThunks() {
         std::string norm = NormalizeAssetRelPath(filename);
         AAssetManager* mgr = UnwrapAssetManager(mgr_h);
 
-        // WEW CLIENT Stage 3: Built-in Dark Crimson UI override layer (checked before base.apk)
-        if (wew_ui_enabled_.load(std::memory_order_relaxed) && mgr && !norm.empty()) {
-            std::string ov_path = "wew_mcpe_ui/" + norm;
-            AAsset* ov = ::AAssetManager_open(mgr, ov_path.c_str(), mode);
-            if (!ov && norm.rfind("resource_packs/", 0) != 0) {
-                std::string ov_alt = "wew_mcpe_ui/resource_packs/vanilla/" + norm;
-                ov = ::AAssetManager_open(mgr, ov_alt.c_str(), mode);
+        // WEW CLIENT Stage 3+4: Built-in Dark Crimson UI override layer
+        // Priority: 1) bundled title.png & 360 panorama -> 2) auto-themed disk cache (newgui/gui.png/touchgui) -> 3) base.apk
+        if (wew_ui_enabled_.load(std::memory_order_relaxed) && !norm.empty()) {
+            // 1) Bundled custom assets (title.png, panorama_0..5.png)
+            if (mgr) {
+                std::string ov_path = "wew_mcpe_ui/" + norm;
+                AAsset* ov = ::AAssetManager_open(mgr, ov_path.c_str(), mode);
+                if (!ov && norm.rfind("resource_packs/", 0) != 0) {
+                    std::string ov_alt = "wew_mcpe_ui/resource_packs/vanilla/" + norm;
+                    ov = ::AAssetManager_open(mgr, ov_alt.c_str(), mode);
+                }
+                if (ov) {
+                    off64_t len = ::AAsset_getLength64(ov);
+                    if (len > 0) {
+                        ga->data.resize(static_cast<size_t>(len));
+                        int got = ::AAsset_read(ov, ga->data.data(), static_cast<size_t>(len));
+                        if (got >= 0) ga->data.resize(static_cast<size_t>(got));
+                    }
+                    ::AAsset_close(ov);
+                    static int ov_logs = 0;
+                    if (ov_logs < 16) {
+                        ++ov_logs;
+                        LogInfo("[WEW-UI] Applied bundled override: %s (%zu B)",
+                                norm.c_str(), ga->data.size());
+                    }
+                    std::lock_guard<std::mutex> lk(mutex_);
+                    uint32_t h = next_asset_++;
+                    assets_[h] = std::move(ga);
+                    cpu.Regs()[0] = h;
+                    return true;
+                }
             }
-            if (ov) {
-                off64_t len = ::AAsset_getLength64(ov);
-                if (len > 0) {
-                    ga->data.resize(static_cast<size_t>(len));
-                    int got = ::AAsset_read(ov, ga->data.data(), static_cast<size_t>(len));
-                    if (got >= 0) ga->data.resize(static_cast<size_t>(got));
-                }
-                ::AAsset_close(ov);
-                static int ov_logs = 0;
-                if (ov_logs < 16) {
-                    ++ov_logs;
-                    LogInfo("[WEW-UI] Applied Dark Crimson override: %s (%zu B)",
-                            norm.c_str(), ga->data.size());
-                }
+
+            // 2) Runtime auto-themed MCPE 1.1.5 cache (textures/gui/newgui/**, gui.png, touchgui.png, textures/ui/**)
+            std::string cache_dir;
+            {
                 std::lock_guard<std::mutex> lk(mutex_);
-                uint32_t h = next_asset_++;
-                assets_[h] = std::move(ga);
-                cpu.Regs()[0] = h;
-                return true;
+                cache_dir = wew_ui_cache_dir_;
+            }
+            if (!cache_dir.empty()) {
+                std::string cached_path = cache_dir + "/" + norm;
+                bool ok_cached = ReadHostFileBytes(cached_path, ga->data);
+                if (!ok_cached && norm.rfind("resource_packs/", 0) != 0) {
+                    ok_cached = ReadHostFileBytes(cache_dir + "/resource_packs/vanilla/" + norm, ga->data);
+                }
+                if (ok_cached) {
+                    static int cache_logs = 0;
+                    if (cache_logs < 16) {
+                        ++cache_logs;
+                        LogInfo("[WEW-UI] Applied themed cache: %s (%zu B)",
+                                norm.c_str(), ga->data.size());
+                    }
+                    std::lock_guard<std::mutex> lk(mutex_);
+                    uint32_t h = next_asset_++;
+                    assets_[h] = std::move(ga);
+                    cpu.Regs()[0] = h;
+                    return true;
+                }
             }
         }
 

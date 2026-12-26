@@ -229,4 +229,20 @@ Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeSetCameraAntiJump
     if (a) a->SetCameraAntiJumpEnabled(enabled == JNI_TRUE);
 }
 
+JNIEXPORT void JNICALL
+Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeSetWewUiCacheDir(
+        JNIEnv* env, jclass /*clazz*/, jstring dir) {
+    auto* a = blhost::McpeRuntime::Instance().Android();
+    if (!a) return;
+    std::string path;
+    if (dir) {
+        const char* utf = env->GetStringUTFChars(dir, nullptr);
+        if (utf) {
+            path = utf;
+            env->ReleaseStringUTFChars(dir, utf);
+        }
+    }
+    a->SetWewUiCacheDir(path);
+}
+
 }  // extern "C"

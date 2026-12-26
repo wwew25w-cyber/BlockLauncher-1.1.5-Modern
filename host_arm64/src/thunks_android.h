@@ -53,6 +53,10 @@ public:
     void ResetPeakCps();
     void QueueSyntheticKey(int32_t key_code, bool down);
     void SetWewMcpeUiEnabled(bool enabled) { wew_ui_enabled_.store(enabled, std::memory_order_relaxed); }
+    void SetWewUiCacheDir(const std::string& dir) {
+        std::lock_guard<std::mutex> lk(mutex_);
+        wew_ui_cache_dir_ = dir;
+    }
     void SetCameraAntiJumpEnabled(bool enabled) { anti_jump_enabled_.store(enabled, std::memory_order_relaxed); }
 
     // 32-bit handle wrapping/unwrapping shared with EglGlesBridge and McpeRuntime
@@ -170,6 +174,7 @@ private:
     std::unordered_map<int32_t, TouchPointerState> touch_pointers_;
     std::unordered_map<uint32_t, std::vector<SanitizedCoord>> sanitized_events_;
 
+    std::string wew_ui_cache_dir_;
     std::atomic<bool> wew_ui_enabled_{true};
     std::atomic<bool> anti_jump_enabled_{true};
 };

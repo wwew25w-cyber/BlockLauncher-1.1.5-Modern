@@ -91,6 +91,7 @@ public class ManageTexturepacksActivity extends ListActivity {
 		}
 		setResult(RESULT_CANCELED);
 		loadHistory();
+		com.wew.client.WewManagerStyler.styleManagerActivity(this, "Текстурпаки", R.id.manage_textures_select);
 	}
 
 	private File importTextureFromUri(Uri uri) {
@@ -318,11 +319,18 @@ public class ManageTexturepacksActivity extends ListActivity {
 			}
 			TextView text = (TextView) v.findViewById(android.R.id.text1);
 			File f = getItem(position);
+			String curPack = Utils.getPrefs(1).getString("texturePack", "");
+			boolean active = isEnabled() && f != null && f.getAbsolutePath().equals(curPack);
 			if (f.getAbsolutePath().equalsIgnoreCase(REQUEST_DEMO.getAbsolutePath())) {
-				text.setText(R.string.textures_demo);
+				text.setText((active ? "● " : "○ ") + getContext().getString(R.string.textures_demo));
 			} else {
-				text.setText(f.getName());
+				text.setText((active ? "● " : "○ ") + f.getName());
 			}
+			text.setTextColor(active ? com.wew.client.PvpTheme.TEXT_PRIMARY : com.wew.client.PvpTheme.TEXT_SECONDARY);
+			text.setBackground(com.wew.client.PvpTheme.makeCardBg(getContext(), active));
+			int hPad = com.wew.client.PvpTheme.dp(getContext(), 14);
+			int vPad = com.wew.client.PvpTheme.dp(getContext(), 13);
+			text.setPadding(hPad, vPad, hPad, vPad);
 			return v;
 		}
 	}

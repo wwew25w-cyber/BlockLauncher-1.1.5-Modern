@@ -225,17 +225,34 @@ public final class PvpTheme {
     }
 
     public static GradientDrawable makeHudPillBg(Context ctx, boolean moveMode) {
-        return makeRoundedBg(
-                ctx,
-                BG_HUD_PILL,
-                moveMode ? BORDER_MOVE_MODE : BORDER_HUD,
-                10,
-                moveMode ? 1.5f : 1f);
+        return makeHudPillBg(ctx, moveMode, PvpConfig.HUD_STYLE_GLASS);
+    }
+
+    public static GradientDrawable makeHudPillBg(Context ctx, boolean moveMode, int hudStyle) {
+        if (moveMode) {
+            return makeRoundedBg(ctx, BG_HUD_PILL, BORDER_MOVE_MODE, 10, 1.5f);
+        }
+        if (hudStyle == PvpConfig.HUD_STYLE_MINIMAL) {
+            return makeRoundedBg(ctx, Color.TRANSPARENT, Color.TRANSPARENT, 8, 0f);
+        }
+        if (hudStyle == PvpConfig.HUD_STYLE_DARK_FLAT) {
+            return makeRoundedBg(ctx, BG_HUD_PILL, Color.TRANSPARENT, 8, 0f);
+        }
+        return makeRoundedBg(ctx, BG_HUD_PILL, BORDER_HUD, 10, 1f);
     }
 
     public static GradientDrawable makeCircleButtonBg(Context ctx, boolean active, boolean moveMode) {
+        return makeActionButtonBg(ctx, active, moveMode, PvpConfig.BTN_SHAPE_CIRCLE);
+    }
+
+    public static GradientDrawable makeActionButtonBg(Context ctx, boolean active, boolean moveMode, int shape) {
         GradientDrawable d = new GradientDrawable();
-        d.setShape(GradientDrawable.OVAL);
+        if (shape == PvpConfig.BTN_SHAPE_SQUARE) {
+            d.setShape(GradientDrawable.RECTANGLE);
+            d.setCornerRadius(dp(ctx, 14));
+        } else {
+            d.setShape(GradientDrawable.OVAL);
+        }
         d.setColor(active ? BG_TOUCH_BTN_ACTIVE : BG_TOUCH_BTN);
         int stroke = moveMode ? BORDER_MOVE_MODE : (active ? ACCENT_SOFT : BORDER_HUD);
         d.setStroke(Math.max(1, dp(ctx, active || moveMode ? 2f : 1.2f)), stroke);

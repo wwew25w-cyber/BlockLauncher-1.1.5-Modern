@@ -77,6 +77,7 @@ public class ManagePatchesActivity extends ListActivity implements View.OnClickL
 		importButton.setOnClickListener(this);
 		prePatchConfigure = getIntent().getBooleanExtra("prePatchConfigure", true) || android.os.Process.is64Bit();
 		PatchUtils.minecraftVersion = MinecraftVersion.get(this);
+		com.wew.client.WewManagerStyler.styleManagerActivity(this, "Патчи (.ptpatch)", R.id.manage_patches_import_button);
 	}
 
 	@Override

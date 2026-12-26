@@ -116,7 +116,7 @@ public class ManageScriptsActivity extends ListActivity implements View.OnClickL
 		patches = new ArrayList<ContentListItem>();
 		adapter = new ContentListAdapter(ManageScriptsActivity.this, R.layout.patch_list_item, patches);
 		setListAdapter(adapter);
-
+		com.wew.client.WewManagerStyler.styleManagerActivity(this, "ModPE Скрипты", R.id.manage_patches_import_button);
 	}
 	
 	@TargetApi(Build.VERSION_CODES.ICE_CREAM_SANDWICH)

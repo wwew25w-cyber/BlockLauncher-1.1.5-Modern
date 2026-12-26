@@ -17,6 +17,7 @@ import android.os.Environment;
 import android.provider.Settings;
 import android.view.View;
 import android.view.Window;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -24,6 +25,7 @@ import android.widget.Toast;
 
 import com.wew.client.PvpConfig;
 import com.wew.client.PvpTheme;
+import com.wew.client.WewMcpeThemePatcher;
 
 import net.zhuoweizhang.mcpelauncher.McpeApkManager;
 import net.zhuoweizhang.mcpelauncher.R;
@@ -33,8 +35,11 @@ import net.zhuoweizhang.mcpelauncher.ui.ManagePatchesActivity;
 import net.zhuoweizhang.mcpelauncher.ui.ManageScriptsActivity;
 import net.zhuoweizhang.mcpelauncher.ui.ManageTexturepacksActivity;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.Set;
 
 /**
@@ -44,6 +49,8 @@ public class Arm64HostActivity extends Activity {
 
     private static final int REQUEST_PICK_MCPE_APK = 7101;
     private static final int REQUEST_STORAGE_PERM = 7102;
+    private static final int REQUEST_EXPORT_PROFILE = 7103;
+    private static final int REQUEST_IMPORT_PROFILE = 7104;
 
     private PvpConfig pvpConfig;
 
@@ -52,6 +59,7 @@ public class Arm64HostActivity extends Activity {
     private TextView hostTitle;
     private TextView authorTag;
     private View btnLaunchMcpe;
+    private ImageView iconPlay;
     private TextView playTitle;
     private TextView statusLine;
 
@@ -59,10 +67,10 @@ public class Arm64HostActivity extends Activity {
     private View cardTextures;
     private View cardScripts;
     private View cardPatches;
-    private TextView iconProfiles;
-    private TextView iconTextures;
-    private TextView iconScripts;
-    private TextView iconPatches;
+    private ImageView iconProfiles;
+    private ImageView iconTextures;
+    private ImageView iconScripts;
+    private ImageView iconPatches;
     private TextView txtProfileSub;
     private TextView txtTexturesSub;
     private TextView txtScriptsSub;
@@ -75,7 +83,7 @@ public class Arm64HostActivity extends Activity {
 
     private TextView btnImport;
     private TextView btnLogs;
-    private TextView btnSettings;
+    private ImageView btnSettings;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -94,6 +102,7 @@ public class Arm64HostActivity extends Activity {
         hostTitle = (TextView) findViewById(R.id.host_title);
         authorTag = (TextView) findViewById(R.id.host_author_tag);
         btnLaunchMcpe = findViewById(R.id.btn_host_launch_mcpe);
+        iconPlay = (ImageView) findViewById(R.id.icon_wew_play);
         playTitle = (TextView) findViewById(R.id.wew_play_title);
         statusLine = (TextView) findViewById(R.id.host_status_line);
 
@@ -101,10 +110,10 @@ public class Arm64HostActivity extends Activity {
         cardTextures = findViewById(R.id.card_texture_packs);
         cardScripts = findViewById(R.id.btn_host_manage_scripts);
         cardPatches = findViewById(R.id.btn_host_manage_patches);
-        iconProfiles = (TextView) findViewById(R.id.icon_card_profiles);
-        iconTextures = (TextView) findViewById(R.id.icon_card_textures);
-        iconScripts = (TextView) findViewById(R.id.icon_card_scripts);
-        iconPatches = (TextView) findViewById(R.id.icon_card_patches);
+        iconProfiles = (ImageView) findViewById(R.id.icon_card_profiles);
+        iconTextures = (ImageView) findViewById(R.id.icon_card_textures);
+        iconScripts = (ImageView) findViewById(R.id.icon_card_scripts);
+        iconPatches = (ImageView) findViewById(R.id.icon_card_patches);
         txtProfileSub = (TextView) findViewById(R.id.txt_card_profile_sub);
         txtTexturesSub = (TextView) findViewById(R.id.txt_card_textures_sub);
         txtScriptsSub = (TextView) findViewById(R.id.txt_card_scripts_sub);
@@ -117,7 +126,7 @@ public class Arm64HostActivity extends Activity {
 
         btnImport = (TextView) findViewById(R.id.btn_host_import_apk);
         btnLogs = (TextView) findViewById(R.id.btn_host_open_logs);
-        btnSettings = (TextView) findViewById(R.id.btn_host_settings);
+        btnSettings = (ImageView) findViewById(R.id.btn_host_settings);
 
         applyThemeDrawables();
 
@@ -155,10 +164,12 @@ public class Arm64HostActivity extends Activity {
         cardTextures.setBackground(PvpTheme.makeCardBg(this, false));
         cardScripts.setBackground(PvpTheme.makeCardBg(this, false));
         cardPatches.setBackground(PvpTheme.makeCardBg(this, false));
-        if (iconProfiles != null) iconProfiles.setTextColor(PvpTheme.ACCENT_CYAN);
-        if (iconTextures != null) iconTextures.setTextColor(PvpTheme.ACCENT_SOFT);
-        if (iconScripts != null) iconScripts.setTextColor(PvpTheme.ACCENT_CYAN);
-        if (iconPatches != null) iconPatches.setTextColor(PvpTheme.ACCENT_SOFT);
+        if (iconPlay != null) iconPlay.setColorFilter(PvpTheme.PLAY_TEXT);
+        if (iconProfiles != null) iconProfiles.setColorFilter(PvpTheme.ACCENT_CYAN);
+        if (iconTextures != null) iconTextures.setColorFilter(PvpTheme.ACCENT_SOFT);
+        if (iconScripts != null) iconScripts.setColorFilter(PvpTheme.ACCENT_CYAN);
+        if (iconPatches != null) iconPatches.setColorFilter(PvpTheme.ACCENT_SOFT);
+        if (btnSettings != null) btnSettings.setColorFilter(PvpTheme.TEXT_PRIMARY);
 
         btnStoragePerm.setBackground(PvpTheme.makeRoundedBg(
                 this, Color.parseColor("#5592400E"), PvpTheme.ACCENT_AMBER, 12, 1f));
@@ -235,11 +246,16 @@ public class Arm64HostActivity extends Activity {
         if (hasApk) {
             PackageInfo info = McpeApkManager.getImportedPackageInfo(this);
             String ver = (info != null && info.versionName != null) ? info.versionName : "1.1.5";
-            playTitle.setText("▶  PLAY / ЗАПУСТИТЬ");
+            if (iconPlay != null) {
+                iconPlay.setVisibility(View.VISIBLE);
+                iconPlay.setColorFilter(PvpTheme.PLAY_TEXT);
+            }
+            playTitle.setText("PLAY / ЗАПУСТИТЬ");
             playTitle.setTextColor(PvpTheme.PLAY_TEXT);
             statusLine.setText("● MCPE " + ver + " Ready" + (safeMode ? " [SAFE MODE]" : ""));
             statusLine.setTextColor(PvpTheme.PLAY_SUBTEXT);
         } else {
+            if (iconPlay != null) iconPlay.setVisibility(View.GONE);
             playTitle.setText("ВЫБЕРИТЕ APK MCPE 1.1.5");
             playTitle.setTextColor(PvpTheme.TEXT_PRIMARY);
             statusLine.setText("Нажмите «Выбрать APK» внизу экрана");
@@ -291,18 +307,24 @@ public class Arm64HostActivity extends Activity {
         }
         setButtonsEnabled(false);
         final boolean safeMode = Utils.getPrefs(0).getBoolean("zz_safe_mode", false);
+        final boolean wewUiOn = pvpConfig.isWewMcpeUiEnabled();
+        final int themeIdx = pvpConfig.getThemeIndex();
         playTitle.setText("ЗАГРУЗКА WEW CLIENT...");
         statusLine.setText(safeMode
                 ? "Запуск MCPE 1.1.5 (Безопасный режим)..."
-                : "Подготовка ARM64 JIT + PvP HUD (~3 сек)...");
+                : "Подготовка ARM64 JIT + WEW UI (~3 сек)...");
         final String mcpeLibDir = McpeApkManager.getImportedLibDir(this).getAbsolutePath();
         final String mcpeApkPath = McpeApkManager.getImportedApkFile(this).getAbsolutePath();
         HostLogManager.appendJavaLog(this, "User tapped PLAY WEW CLIENT (profile="
-                + pvpConfig.getActiveProfile() + ", safeMode=" + safeMode + ")...");
+                + pvpConfig.getActiveProfile() + ", theme=" + PvpConfig.THEME_NAMES[themeIdx]
+                + ", wewUi=" + wewUiOn + ", safeMode=" + safeMode + ")...");
 
         new Thread(new Runnable() {
             @Override
             public void run() {
+                if (wewUiOn) {
+                    WewMcpeThemePatcher.ensureCacheReady(Arm64HostActivity.this, themeIdx);
+                }
                 File blDir = McpeApkManager.ensureBlArm32Extracted(Arm64HostActivity.this);
                 String patchedSo = McpeApkManager.preparePatchedLibMinecraft(Arm64HostActivity.this, safeMode);
                 final String bootRes = NativeHostBridge.bootMcpeRuntimeSafe(
@@ -346,7 +368,7 @@ public class Arm64HostActivity extends Activity {
             }
         }
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Выберите PvP Профиль")
+                .setTitle("PvP Профили (" + current + ")")
                 .setSingleChoiceItems(PvpConfig.PROFILES, checked, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
@@ -357,8 +379,43 @@ public class Arm64HostActivity extends Activity {
                         dialog.dismiss();
                     }
                 })
-                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Экспорт (.json)", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        startExportProfile();
+                    }
+                })
+                .setNeutralButton("Импорт (.json)", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        startImportProfile();
+                    }
+                })
+                .setNegativeButton("Закрыть", null)
                 .show();
+    }
+
+    private void startExportProfile() {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/json");
+        intent.putExtra(Intent.EXTRA_TITLE, "wew_profile_" + pvpConfig.getActiveProfile() + ".json");
+        try {
+            startActivityForResult(intent, REQUEST_EXPORT_PROFILE);
+        } catch (Exception e) {
+            Toast.makeText(this, "Не удалось открыть сохранение: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void startImportProfile() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            startActivityForResult(intent, REQUEST_IMPORT_PROFILE);
+        } catch (Exception e) {
+            Toast.makeText(this, "Не удалось открыть выбор файла: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     public void onManageTexturesClick(View v) {
@@ -560,6 +617,36 @@ public class Arm64HostActivity extends Activity {
                     }
                 }
             }).start();
+        } else if (requestCode == REQUEST_EXPORT_PROFILE && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            try {
+                String json = pvpConfig.exportActiveProfileJson();
+                try (OutputStream os = getContentResolver().openOutputStream(data.getData())) {
+                    if (os != null) {
+                        os.write(json.getBytes("UTF-8"));
+                    }
+                }
+                Toast.makeText(this, "Профиль «" + pvpConfig.getActiveProfile() + "» экспортирован!", Toast.LENGTH_LONG).show();
+            } catch (Throwable t) {
+                Toast.makeText(this, "Ошибка экспорта: " + t.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        } else if (requestCode == REQUEST_IMPORT_PROFILE && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            try {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                try (InputStream is = getContentResolver().openInputStream(data.getData())) {
+                    if (is == null) throw new IllegalStateException("Пустой файл");
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = is.read(buf)) != -1) {
+                        baos.write(buf, 0, n);
+                    }
+                }
+                int applied = pvpConfig.importActiveProfileJson(new String(baos.toByteArray(), "UTF-8"));
+                applyThemeDrawables();
+                refreshDashboard();
+                Toast.makeText(this, "Профиль импортирован (" + applied + " настроек)!", Toast.LENGTH_LONG).show();
+            } catch (Throwable t) {
+                Toast.makeText(this, "Ошибка импорта: " + t.getMessage(), Toast.LENGTH_LONG).show();
+            }
         }
     }
 

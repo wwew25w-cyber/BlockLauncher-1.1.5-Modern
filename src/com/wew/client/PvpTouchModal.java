@@ -81,6 +81,17 @@ public final class PvpTouchModal {
         renderActiveTab();
         scrim.setVisibility(View.VISIBLE);
         scrim.bringToFront();
+        try {
+            scrim.animate().cancel();
+            scrim.setAlpha(0f);
+            scrim.animate().alpha(1f).setDuration(135).start();
+            if (modalCard != null) {
+                modalCard.animate().cancel();
+                modalCard.setScaleX(0.94f);
+                modalCard.setScaleY(0.94f);
+                modalCard.animate().scaleX(1f).scaleY(1f).setDuration(145).start();
+            }
+        } catch (Throwable ignored) {}
     }
 
     public void hide() {
@@ -364,7 +375,21 @@ public final class PvpTouchModal {
                     makeToggleCard("Пик CPS", "Максимум рядом с CPS", config.isHudPeakCps(), new ToggleHandler() {
                         @Override public void onToggle(boolean v) { config.setHudPeakCps(v); notifyChanged(); }
                     }),
-                    makeInfoCard("Move HUD", "Нажми «✥ Move HUD» снизу чтобы расставить виджеты")
+                    makeActionCard("Стиль HUD", PvpConfig.HUD_STYLE_NAMES[config.getHudStyle()], PvpTheme.ACCENT_CYAN, new Runnable() {
+                        @Override public void run() {
+                            config.setHudStyle(config.getHudStyle() + 1);
+                            renderActiveTab();
+                            notifyChanged();
+                        }
+                    })
+            );
+            addTwoColumnRow(
+                    makeSliderCard("Размер HUD", config.getHudTextSizeSp(), 9, 16, "sp", new SliderHandler() {
+                        @Override public void onValue(int val) { config.setHudTextSizeSp(val); notifyChanged(); }
+                    }),
+                    makeSliderCard("Прозрачность HUD", config.getHudOpacityPct(), 30, 100, "%", new SliderHandler() {
+                        @Override public void onValue(int val) { config.setHudOpacityPct(val); notifyChanged(); }
+                    })
             );
         } else if (activeTab == TAB_VISUALS) {
             // Stage 2: Native C++ PvP Visuals
@@ -513,7 +538,13 @@ public final class PvpTouchModal {
                             notifyChanged();
                         }
                     }),
-                    makeInfoCard("Мультитач Split", "Кнопки не сбивают поворот камеры")
+                    makeActionCard("Форма кнопок", PvpConfig.BTN_SHAPE_NAMES[config.getTouchButtonShape()], PvpTheme.ACCENT_CYAN, new Runnable() {
+                        @Override public void run() {
+                            config.setTouchButtonShape(config.getTouchButtonShape() + 1);
+                            renderActiveTab();
+                            notifyChanged();
+                        }
+                    })
             );
         } else if (activeTab == TAB_FPS) {
             int fps = NativeHostBridge.getLiveFpsSafe();

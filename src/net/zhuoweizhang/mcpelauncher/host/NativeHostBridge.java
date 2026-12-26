@@ -206,6 +206,14 @@ public final class NativeHostBridge {
         }
     }
 
+    public static void setWewUiCacheDirSafe(String dir) {
+        if (!loaded) return;
+        try {
+            nativeSetWewUiCacheDir(dir != null ? dir : "");
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static native void nativeInit(String logDir);
     private static native String nativeRunSelfTest(String mcpeLibDir);
     private static native String nativeRunStage2Test(String mcpeLibDir, String blArm32Dir);
@@ -229,4 +237,5 @@ public final class NativeHostBridge {
     private static native void nativeSetHitColor(boolean enabled, int argb);
     private static native void nativeSetWewMcpeUiEnabled(boolean enabled);
     private static native void nativeSetCameraAntiJump(boolean enabled);
+    private static native void nativeSetWewUiCacheDir(String dir);
 }

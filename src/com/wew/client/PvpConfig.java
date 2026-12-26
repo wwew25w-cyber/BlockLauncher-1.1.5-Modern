@@ -231,6 +231,56 @@ public final class PvpConfig {
         prefs.edit().putBoolean("_wew_cam_antijump", v).apply();
     }
 
+    // --- Stage 4: HUD Style, Font Size, Opacity & Button Shape ---
+    public static final int HUD_STYLE_GLASS = 0;
+    public static final int HUD_STYLE_MINIMAL = 1;
+    public static final int HUD_STYLE_DARK_FLAT = 2;
+    public static final String[] HUD_STYLE_NAMES = new String[]{
+            "Стекло + рамка", "Минимализм", "Тёмный"
+    };
+
+    public int getHudStyle() {
+        int s = prefs.getInt(k("hud_style"), HUD_STYLE_GLASS);
+        return (s >= 0 && s < HUD_STYLE_NAMES.length) ? s : HUD_STYLE_GLASS;
+    }
+
+    public void setHudStyle(int v) {
+        int safe = ((v % HUD_STYLE_NAMES.length) + HUD_STYLE_NAMES.length) % HUD_STYLE_NAMES.length;
+        prefs.edit().putInt(k("hud_style"), safe).apply();
+    }
+
+    public int getHudTextSizeSp() {
+        return Math.max(9, Math.min(16, prefs.getInt(k("hud_font_sp"), 11)));
+    }
+
+    public void setHudTextSizeSp(int sp) {
+        prefs.edit().putInt(k("hud_font_sp"), Math.max(9, Math.min(16, sp))).apply();
+    }
+
+    public int getHudOpacityPct() {
+        return Math.max(30, Math.min(100, prefs.getInt(k("hud_alpha_pct"), 92)));
+    }
+
+    public void setHudOpacityPct(int pct) {
+        prefs.edit().putInt(k("hud_alpha_pct"), Math.max(30, Math.min(100, pct))).apply();
+    }
+
+    public static final int BTN_SHAPE_CIRCLE = 0;
+    public static final int BTN_SHAPE_SQUARE = 1;
+    public static final String[] BTN_SHAPE_NAMES = new String[]{
+            "Круг", "Квадрат"
+    };
+
+    public int getTouchButtonShape() {
+        int s = prefs.getInt(k("touch_btn_shape"), BTN_SHAPE_CIRCLE);
+        return (s >= 0 && s < BTN_SHAPE_NAMES.length) ? s : BTN_SHAPE_CIRCLE;
+    }
+
+    public void setTouchButtonShape(int shape) {
+        int safe = ((shape % BTN_SHAPE_NAMES.length) + BTN_SHAPE_NAMES.length) % BTN_SHAPE_NAMES.length;
+        prefs.edit().putInt(k("touch_btn_shape"), safe).apply();
+    }
+
     // --- Normalized Widget Positions (0.0 .. 1.0) ---
     public float getPosX(String widgetId, float defX) {
         return prefs.getFloat(k("pos_x_" + widgetId), defX);
@@ -260,5 +310,91 @@ public final class PvpConfig {
             ed.remove(k("pos_y_" + id));
         }
         ed.apply();
+    }
+
+    /**
+     * Exports the active PvP profile (all toggles, sliders, macros, HUD positions & global theme)
+     * as a formatted JSON string for sharing in Telegram or backing up.
+     */
+    public String exportActiveProfileJson() throws Exception {
+        String profile = getActiveProfile();
+        String prefix = profile + "_";
+        org.json.JSONObject root = new org.json.JSONObject();
+        root.put("format", "wew_client_profile_v1");
+        root.put("profile", profile);
+        root.put("theme_idx", getThemeIndex());
+        root.put("wew_mcpe_ui", isWewMcpeUiEnabled());
+        root.put("cam_antijump", isCameraAntiJumpEnabled());
+
+        org.json.JSONObject settings = new org.json.JSONObject();
+        java.util.Map<String, ?> all = prefs.getAll();
+        for (java.util.Map.Entry<String, ?> entry : all.entrySet()) {
+            String key = entry.getKey();
+            if (key != null && key.startsWith(prefix)) {
+                String shortKey = key.substring(prefix.length());
+                Object val = entry.getValue();
+                if (val instanceof Float) {
+                    settings.put(shortKey, ((Float) val).doubleValue());
+                } else if (val instanceof Integer || val instanceof Boolean || val instanceof String) {
+                    settings.put(shortKey, val);
+                }
+            }
+        }
+        root.put("settings", settings);
+        return root.toString(2);
+    }
+
+    /**
+     * Imports a previously exported JSON profile into the currently active profile slot.
+     */
+    public int importActiveProfileJson(String jsonStr) throws Exception {
+        org.json.JSONObject root = new org.json.JSONObject(jsonStr);
+        if (!"wew_client_profile_v1".equals(root.optString("format", ""))) {
+            throw new IllegalArgumentException("Неверный формат файла профиля WEW CLIENT");
+        }
+        String profile = getActiveProfile();
+        String prefix = profile + "_";
+        SharedPreferences.Editor ed = prefs.edit();
+
+        if (root.has("theme_idx")) {
+            int ti = root.optInt("theme_idx", 0);
+            ed.putInt("_wew_theme_idx", ((ti % THEME_NAMES.length) + THEME_NAMES.length) % THEME_NAMES.length);
+        }
+        if (root.has("wew_mcpe_ui")) {
+            ed.putBoolean("_wew_mcpe_ui_on", root.optBoolean("wew_mcpe_ui", true));
+        }
+        if (root.has("cam_antijump")) {
+            ed.putBoolean("_wew_cam_antijump", root.optBoolean("cam_antijump", true));
+        }
+
+        org.json.JSONObject settings = root.optJSONObject("settings");
+        int count = 0;
+        if (settings != null) {
+            java.util.Iterator<String> keys = settings.keys();
+            while (keys.hasNext()) {
+                String shortKey = keys.next();
+                Object val = settings.get(shortKey);
+                String fullKey = prefix + shortKey;
+                if (val instanceof Boolean) {
+                    ed.putBoolean(fullKey, (Boolean) val);
+                    count++;
+                } else if (val instanceof Integer) {
+                    if (shortKey.startsWith("pos_x_") || shortKey.startsWith("pos_y_")) {
+                        ed.putFloat(fullKey, ((Integer) val).floatValue());
+                    } else {
+                        ed.putInt(fullKey, (Integer) val);
+                    }
+                    count++;
+                } else if (val instanceof Number) {
+                    ed.putFloat(fullKey, ((Number) val).floatValue());
+                    count++;
+                } else if (val instanceof String) {
+                    ed.putString(fullKey, (String) val);
+                    count++;
+                }
+            }
+        }
+        ed.apply();
+        return count;
     }
 }
