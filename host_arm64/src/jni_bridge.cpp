@@ -173,4 +173,39 @@ Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeVerifyAuthorTag(
     return (Fnv1a64(shown) == kAuthorTagHash) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jint JNICALL
+Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeGetLiveFps(
+        JNIEnv* /*env*/, jclass /*clazz*/) {
+    auto* egl = blhost::McpeRuntime::Instance().EglGles();
+    return egl ? static_cast<jint>(egl->LiveFps()) : 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeGetLiveCps(
+        JNIEnv* /*env*/, jclass /*clazz*/) {
+    auto* a = blhost::McpeRuntime::Instance().Android();
+    return a ? static_cast<jint>(a->LiveCps()) : 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeGetPeakCps(
+        JNIEnv* /*env*/, jclass /*clazz*/) {
+    auto* a = blhost::McpeRuntime::Instance().Android();
+    return a ? static_cast<jint>(a->PeakCps()) : 0;
+}
+
+JNIEXPORT void JNICALL
+Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeResetPeakCps(
+        JNIEnv* /*env*/, jclass /*clazz*/) {
+    auto* a = blhost::McpeRuntime::Instance().Android();
+    if (a) a->ResetPeakCps();
+}
+
+JNIEXPORT void JNICALL
+Java_net_zhuoweizhang_mcpelauncher_host_NativeHostBridge_nativeInjectKey(
+        JNIEnv* /*env*/, jclass /*clazz*/, jint keyCode, jboolean down) {
+    auto* a = blhost::McpeRuntime::Instance().Android();
+    if (a) a->QueueSyntheticKey(static_cast<int32_t>(keyCode), down == JNI_TRUE);
+}
+
 }  // extern "C"

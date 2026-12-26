@@ -139,6 +139,49 @@ public final class NativeHostBridge {
         }
     }
 
+    public static int getLiveFpsSafe() {
+        if (!loaded) return 0;
+        try {
+            return nativeGetLiveFps();
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    public static int getLiveCpsSafe() {
+        if (!loaded) return 0;
+        try {
+            return nativeGetLiveCps();
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    public static int getPeakCpsSafe() {
+        if (!loaded) return 0;
+        try {
+            return nativeGetPeakCps();
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    public static void resetPeakCpsSafe() {
+        if (!loaded) return;
+        try {
+            nativeResetPeakCps();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void injectKeySafe(int keyCode, boolean down) {
+        if (!loaded) return;
+        try {
+            nativeInjectKey(keyCode, down);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static native void nativeInit(String logDir);
     private static native String nativeRunSelfTest(String mcpeLibDir);
     private static native String nativeRunStage2Test(String mcpeLibDir, String blArm32Dir);
@@ -154,4 +197,9 @@ public final class NativeHostBridge {
     private static native String nativeGetAuthorTag();
     private static native String nativeGetAuthorUrl();
     private static native boolean nativeVerifyAuthorTag(String shownText);
+    private static native int nativeGetLiveFps();
+    private static native int nativeGetLiveCps();
+    private static native int nativeGetPeakCps();
+    private static native void nativeResetPeakCps();
+    private static native void nativeInjectKey(int keyCode, boolean down);
 }

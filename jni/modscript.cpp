@@ -782,8 +782,11 @@ JNIEXPORT void JNICALL Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeSe
 	bl_Entity_setOnFire(entity, howLong);
 }
 
+static volatile bool bl_fov_override = false;
+
 float bl_LevelRenderer_getFov_hook(void* levelRenderer, float datFloat, int datBoolean) {
-	return bl_newfov;
+	if (bl_fov_override) return bl_newfov;
+	return bl_LevelRenderer_getFov_real(levelRenderer, datFloat, datBoolean);
 }
 
 JNIEXPORT jint JNICALL Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeGetCarriedItem
@@ -1028,13 +1031,7 @@ JNIEXPORT jint JNICALL Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeEn
 JNIEXPORT void JNICALL Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeSetFov
   (JNIEnv *env, jclass clazz, jfloat newfov, jboolean override) {
 	bl_newfov = newfov;
-	if (override) {
-		memcpy((void*) ((uintptr_t) bl_marauder_translation_function((void*)bl_LevelRenderer_getFov) & ~1),
-			getFovHooked, sizeof(getFovHooked));
-	} else {
-		memcpy((void*) ((uintptr_t) bl_marauder_translation_function((void*)bl_LevelRenderer_getFov) & ~1),
-			getFovOriginal, sizeof(getFovOriginal));
-	}
+	bl_fov_override = (override != 0);
 }
 
 JNIEXPORT void JNICALL Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeOnGraphicsReset
@@ -1487,12 +1484,10 @@ JNIEXPORT void JNICALL Java_net_zhuoweizhang_mcpelauncher_ScriptManager_nativeSe
 	//mcpelauncher_hook(startDestroyBlockCreative, &bl_CreativeMode_startDestroyBlock_hook, (void**) &bl_CreativeMode_startDestroyBlock_real);
 
 	void* getFov = dlsym(RTLD_DEFAULT, "_ZN19LevelRendererPlayer6getFovEfb");
-	memcpy(getFovOriginal, (void*) ((uintptr_t) getFov & ~1), sizeof(getFovOriginal));
-	mcpelauncher_hook(getFov, (void*) &bl_LevelRenderer_getFov_hook, (void**) &bl_LevelRenderer_getFov_real);
-	memcpy(getFovHooked, (void*) ((uintptr_t) getFov & ~1), sizeof(getFovHooked));
-	// start off with original FOV
-	memcpy((void*) ((uintptr_t) bl_marauder_translation_function(getFov) & ~1), getFovOriginal, sizeof(getFovOriginal));
-	bl_LevelRenderer_getFov = (float (*)(void*, float, int)) getFov;
+	if (getFov) {
+		mcpelauncher_hook(getFov, (void*) &bl_LevelRenderer_getFov_hook, (void**) &bl_LevelRenderer_getFov_real);
+		bl_LevelRenderer_getFov = (float (*)(void*, float, int)) getFov;
+	}
 
 	bl_Player_getCarriedItem = (ItemInstance* (*)(Player*))
 		dlsym(RTLD_DEFAULT, "_ZNK6Player14getCarriedItemEv");

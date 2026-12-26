@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <ctime>
 #include <vector>
 
 namespace blhost {
@@ -301,9 +302,27 @@ void EglGlesBridge::RegisterThunks() {
         EGLSurface surf = UnwrapEglPtr(cpu.Regs()[1]);
         EGLBoolean ok = ::eglSwapBuffers(dpy, surf);
         swap_count_++;
+        struct timespec ts {};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        uint64_t now_ns = static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL +
+                          static_cast<uint64_t>(ts.tv_nsec);
+        if (fps_window_start_ns_ == 0) {
+            fps_window_start_ns_ = now_ns;
+            fps_window_frames_ = 0;
+        }
+        fps_window_frames_++;
+        uint64_t elapsed_ns = now_ns - fps_window_start_ns_;
+        if (elapsed_ns >= 500000000ULL) {
+            int fps = static_cast<int>((static_cast<uint64_t>(fps_window_frames_) * 1000000000ULL +
+                                        elapsed_ns / 2ULL) / elapsed_ns);
+            live_fps_.store(fps, std::memory_order_relaxed);
+            fps_window_start_ns_ = now_ns;
+            fps_window_frames_ = 0;
+        }
         if (swap_count_ == 1 || swap_count_ == 10 || swap_count_ == 60 || (swap_count_ % 300) == 0) {
-            LogInfo("[EGL] eglSwapBuffers frame #%llu ok=%u",
-                    static_cast<unsigned long long>(swap_count_), ok);
+            LogInfo("[EGL] eglSwapBuffers frame #%llu ok=%u fps=%d",
+                    static_cast<unsigned long long>(swap_count_), ok,
+                    live_fps_.load(std::memory_order_relaxed));
         }
         cpu.Regs()[0] = static_cast<uint32_t>(ok);
         return true;

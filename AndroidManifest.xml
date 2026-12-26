@@ -20,7 +20,7 @@
         android:allowBackup="true"
         android:extractNativeLibs="true"
         android:icon="@drawable/ic_launcher"
-        android:label="BlockLauncher 1.1.5"
+        android:label="WEW CLIENT"
         android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true">
 
@@ -32,7 +32,8 @@
             android:name="net.zhuoweizhang.mcpelauncher.host.Arm64HostActivity"
             android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:exported="true"
-            android:label="BlockLauncher 1.1.5"
+            android:label="WEW CLIENT"
+            android:screenOrientation="portrait"
             android:theme="@android:style/Theme.Material.NoActionBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

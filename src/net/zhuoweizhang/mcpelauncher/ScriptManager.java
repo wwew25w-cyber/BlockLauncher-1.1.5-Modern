@@ -416,6 +416,7 @@ public class ScriptManager {
 
 	@CallbackName(name="leaveGame")
 	private static void leaveGameCallback(boolean thatboolean) {
+		com.wew.client.PvpGameState.onLeaveGame();
 		ScriptManager.isRemote = false;
 		ScriptManager.scriptingEnabled = true;
 		ScriptManager.hasLevel = false;
@@ -452,6 +453,7 @@ public class ScriptManager {
 
 	@CallbackName(name="modTick")
 	public static void tickCallback() {
+		com.wew.client.PvpGameState.onGameTick();
 		if (nextTickCallsSetLevel) {
 			setLevelFakeCallback(true, nativeLevelIsRemote());
 		}

@@ -1,25 +1,29 @@
 package net.zhuoweizhang.mcpelauncher.host;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
-import android.os.Process;
 import android.provider.Settings;
 import android.view.View;
-import android.widget.Button;
-import android.widget.CheckBox;
-import android.widget.CompoundButton;
+import android.view.Window;
+import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import com.wew.client.PvpConfig;
+import com.wew.client.PvpTheme;
 
 import net.zhuoweizhang.mcpelauncher.McpeApkManager;
 import net.zhuoweizhang.mcpelauncher.R;
@@ -27,30 +31,45 @@ import net.zhuoweizhang.mcpelauncher.ScriptManager;
 import net.zhuoweizhang.mcpelauncher.Utils;
 import net.zhuoweizhang.mcpelauncher.ui.ManagePatchesActivity;
 import net.zhuoweizhang.mcpelauncher.ui.ManageScriptsActivity;
+import net.zhuoweizhang.mcpelauncher.ui.ManageTexturepacksActivity;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.util.Set;
 
 /**
- * BlockLauncher 1.1.5 Modern (ARM64 Host) main dashboard & diagnostics screen.
+ * WEW CLIENT (MCPE 1.1.5 ARM64 PvP Edition) portrait launcher home screen (Variant C).
  */
 public class Arm64HostActivity extends Activity {
 
     private static final int REQUEST_PICK_MCPE_APK = 7101;
     private static final int REQUEST_STORAGE_PERM = 7102;
 
+    private PvpConfig pvpConfig;
+
+    private View heroBanner;
     private TextView authorTag;
+    private View btnLaunchMcpe;
+    private TextView playTitle;
     private TextView statusLine;
-    private TextView logConsole;
-    private ScrollView logScroll;
-    private CheckBox chkSafeMode;
-    private Button btnStoragePerm;
-    private Button btnLaunchMcpe;
-    private Button btnManageScripts;
-    private Button btnManagePatches;
-    private Button btnImport;
-    private Button btnInstallDemo;
+
+    private View cardProfiles;
+    private View cardTextures;
+    private View cardScripts;
+    private View cardPatches;
+    private TextView txtProfileSub;
+    private TextView txtTexturesSub;
+    private TextView txtScriptsSub;
+    private TextView txtPatchesSub;
+
+    private TextView chipJit;
+    private TextView chipMode;
+    private TextView chipStorage;
+    private TextView btnStoragePerm;
+
+    private TextView btnImport;
+    private TextView btnLogs;
+    private TextView btnSettings;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -59,19 +78,41 @@ public class Arm64HostActivity extends Activity {
         ScriptManager.androidContext = getApplicationContext();
         ScriptManager.loadEnabledScriptsNames(getApplicationContext());
         HostLogManager.installUncaughtExceptionHandler(this);
+        pvpConfig = new PvpConfig(this);
 
-        setContentView(R.layout.arm64_host);
+        Window w = getWindow();
+        if (w != null && Build.VERSION.SDK_INT >= 21) {
+            w.setStatusBarColor(PvpTheme.BG_SCREEN);
+            w.setNavigationBarColor(PvpTheme.BG_SCREEN);
+        }
+
+        setContentView(R.layout.wew_home);
+
+        heroBanner = findViewById(R.id.wew_hero_banner);
         authorTag = (TextView) findViewById(R.id.host_author_tag);
+        btnLaunchMcpe = findViewById(R.id.btn_host_launch_mcpe);
+        playTitle = (TextView) findViewById(R.id.wew_play_title);
         statusLine = (TextView) findViewById(R.id.host_status_line);
-        logConsole = (TextView) findViewById(R.id.host_log_console);
-        logScroll = (ScrollView) findViewById(R.id.host_log_scroll);
-        chkSafeMode = (CheckBox) findViewById(R.id.chk_host_safe_mode);
-        btnStoragePerm = (Button) findViewById(R.id.btn_host_storage_perm);
-        btnLaunchMcpe = (Button) findViewById(R.id.btn_host_launch_mcpe);
-        btnManageScripts = (Button) findViewById(R.id.btn_host_manage_scripts);
-        btnManagePatches = (Button) findViewById(R.id.btn_host_manage_patches);
-        btnImport = (Button) findViewById(R.id.btn_host_import_apk);
-        btnInstallDemo = (Button) findViewById(R.id.btn_host_install_demo_script);
+
+        cardProfiles = findViewById(R.id.card_pvp_profiles);
+        cardTextures = findViewById(R.id.card_texture_packs);
+        cardScripts = findViewById(R.id.btn_host_manage_scripts);
+        cardPatches = findViewById(R.id.btn_host_manage_patches);
+        txtProfileSub = (TextView) findViewById(R.id.txt_card_profile_sub);
+        txtTexturesSub = (TextView) findViewById(R.id.txt_card_textures_sub);
+        txtScriptsSub = (TextView) findViewById(R.id.txt_card_scripts_sub);
+        txtPatchesSub = (TextView) findViewById(R.id.txt_card_patches_sub);
+
+        chipJit = (TextView) findViewById(R.id.chip_jit_status);
+        chipMode = (TextView) findViewById(R.id.chip_mode_status);
+        chipStorage = (TextView) findViewById(R.id.chip_storage_status);
+        btnStoragePerm = (TextView) findViewById(R.id.btn_host_storage_perm);
+
+        btnImport = (TextView) findViewById(R.id.btn_host_import_apk);
+        btnLogs = (TextView) findViewById(R.id.btn_host_open_logs);
+        btnSettings = (TextView) findViewById(R.id.btn_host_settings);
+
+        applyThemeDrawables();
 
         File logDir = HostLogManager.getLogDir(this);
         NativeHostBridge.initSafe(logDir.getAbsolutePath());
@@ -79,22 +120,29 @@ public class Arm64HostActivity extends Activity {
 
         McpeApkManager.ensureBlArm32Extracted(this);
 
-        boolean safeMode = Utils.getPrefs(0).getBoolean("zz_safe_mode", false);
-        chkSafeMode.setChecked(safeMode);
-        chkSafeMode.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
-                Utils.getPrefs(0).edit().putBoolean("zz_safe_mode", isChecked).apply();
-                refreshStatusAndConsole();
-            }
-        });
-
-        HostLogManager.appendJavaLog(this, "Arm64HostActivity started. libblhost loaded="
+        HostLogManager.appendJavaLog(this, "WEW CLIENT started. libblhost loaded="
                 + NativeHostBridge.isLoaded()
+                + " profile=" + pvpConfig.getActiveProfile()
                 + " storageAccess=" + hasAllFilesAccess()
                 + (NativeHostBridge.isLoaded() ? "" : " err=" + NativeHostBridge.getLoadError()));
 
-        refreshStatusAndConsole();
+        refreshDashboard();
+    }
+
+    private void applyThemeDrawables() {
+        heroBanner.setBackground(PvpTheme.makeHeroBannerBg(this));
+        authorTag.setBackground(PvpTheme.makeRoundedBg(
+                this, Color.parseColor("#661E293B"), Color.parseColor("#886366F1"), 16, 1f));
+        cardProfiles.setBackground(PvpTheme.makeCardBg(this, false));
+        cardTextures.setBackground(PvpTheme.makeCardBg(this, false));
+        cardScripts.setBackground(PvpTheme.makeCardBg(this, false));
+        cardPatches.setBackground(PvpTheme.makeCardBg(this, false));
+
+        btnStoragePerm.setBackground(PvpTheme.makeRoundedBg(
+                this, Color.parseColor("#5592400E"), PvpTheme.ACCENT_AMBER, 12, 1f));
+        btnImport.setBackground(PvpTheme.makeCardBg(this, false));
+        btnLogs.setBackground(PvpTheme.makeCardBg(this, false));
+        btnSettings.setBackground(PvpTheme.makeCardBg(this, false));
     }
 
     private void bindAuthorTag() {
@@ -122,10 +170,7 @@ public class Arm64HostActivity extends Activity {
     protected void onResume() {
         super.onResume();
         bindAuthorTag();
-        if (chkSafeMode != null) {
-            chkSafeMode.setChecked(Utils.getPrefs(0).getBoolean("zz_safe_mode", false));
-        }
-        refreshStatusAndConsole();
+        refreshDashboard();
     }
 
     private boolean hasAllFilesAccess() {
@@ -157,49 +202,58 @@ public class Arm64HostActivity extends Activity {
         }
     }
 
-    private void refreshStatusAndConsole() {
+    private void refreshDashboard() {
         boolean hasApk = McpeApkManager.hasImportedApk(this);
-        String apkStatus;
+        boolean blReady = NativeHostBridge.isLoaded();
+        boolean safeMode = Utils.getPrefs(0).getBoolean("zz_safe_mode", false);
+        boolean hasStorage = hasAllFilesAccess();
+
+        btnLaunchMcpe.setBackground(PvpTheme.makePlayButtonBg(this, hasApk && blReady));
         if (hasApk) {
             PackageInfo info = McpeApkManager.getImportedPackageInfo(this);
             String ver = (info != null && info.versionName != null) ? info.versionName : "1.1.5";
-            apkStatus = "MCPE APK: импортирован (" + ver + ")";
+            playTitle.setText("▶  PLAY / ЗАПУСТИТЬ");
+            playTitle.setTextColor(Color.parseColor("#04121D"));
+            statusLine.setText("● MCPE " + ver + " Ready" + (safeMode ? " [SAFE MODE]" : ""));
+            statusLine.setTextColor(Color.parseColor("#06283D"));
         } else {
-            apkStatus = "MCPE APK: не выбран";
+            playTitle.setText("ВЫБЕРИТЕ APK MCPE 1.1.5");
+            playTitle.setTextColor(PvpTheme.TEXT_PRIMARY);
+            statusLine.setText("Нажмите «Выбрать APK» внизу экрана");
+            statusLine.setTextColor(PvpTheme.TEXT_SECONDARY);
         }
 
         Set<String> scripts = Utils.getEnabledScripts();
         Set<String> patches = Utils.getEnabledPatches();
         int scriptCount = scripts != null ? scripts.size() : 0;
         int patchCount = patches != null ? patches.size() : 0;
-        boolean safeMode = Utils.getPrefs(0).getBoolean("zz_safe_mode", false);
-        boolean hasStorage = hasAllFilesAccess();
 
-        if (btnStoragePerm != null) {
-            btnStoragePerm.setVisibility(hasStorage ? View.GONE : View.VISIBLE);
-        }
+        txtProfileSub.setText("(" + pvpConfig.getActiveProfile() + ")");
+        txtScriptsSub.setText("(" + scriptCount + ")");
+        txtPatchesSub.setText("(" + patchCount + ")");
+        txtTexturesSub.setText(Utils.getPrefs(0).getBoolean("zz_texture_pack_enable", false) ? "Включён" : "PvP Packs");
 
-        String hostStatus = NativeHostBridge.isLoaded() ? "libblhost: OK (arm64)" : "libblhost: ОШИБКА";
-        statusLine.setText(Build.MODEL + " | " + (Process.is64Bit() ? "arm64" : "arm32")
-                + " | " + hostStatus
-                + "\n" + apkStatus
-                + " | Скрипты: " + scriptCount + " | Патчи: " + patchCount
-                + " | /sdcard: " + (hasStorage ? "OK" : "нет")
-                + (safeMode ? " [SAFE MODE]" : ""));
+        chipJit.setBackground(PvpTheme.makeRoundedBg(
+                this, PvpTheme.BG_CARD, blReady ? Color.parseColor("#6622C55E") : PvpTheme.ACCENT_RED, 14, 1f));
+        chipJit.setText(blReady ? "● ARM64 JIT" : "● JIT ERR");
+        chipJit.setTextColor(blReady ? Color.parseColor("#86EFAC") : Color.parseColor("#FCA5A5"));
 
-        String report = HostLogManager.buildFullReport(this, "");
-        logConsole.setText(report);
-        logScroll.post(new Runnable() {
-            @Override
-            public void run() {
-                logScroll.fullScroll(View.FOCUS_DOWN);
-            }
-        });
+        chipMode.setBackground(PvpTheme.makeRoundedBg(
+                this, PvpTheme.BG_CARD, safeMode ? PvpTheme.ACCENT_AMBER : Color.parseColor("#6638BDF8"), 14, 1f));
+        chipMode.setText(safeMode ? "● SAFE MODE" : "● PvP HUD");
+        chipMode.setTextColor(safeMode ? Color.parseColor("#FDE68A") : Color.parseColor("#7DD3FC"));
+
+        chipStorage.setBackground(PvpTheme.makeRoundedBg(
+                this, PvpTheme.BG_CARD, hasStorage ? Color.parseColor("#6638BDF8") : PvpTheme.ACCENT_AMBER, 14, 1f));
+        chipStorage.setText(hasStorage ? "● /sdcard OK" : "● /sdcard нет");
+        chipStorage.setTextColor(hasStorage ? Color.parseColor("#7DD3FC") : Color.parseColor("#FDE68A"));
+
+        btnStoragePerm.setVisibility(hasStorage ? View.GONE : View.VISIBLE);
     }
 
     public void onLaunchMcpeClick(View v) {
         if (!McpeApkManager.hasImportedApk(this)) {
-            Toast.makeText(this, "Сначала выберите APK Minecraft PE 1.1.5!", Toast.LENGTH_LONG).show();
+            onImportApkClick(v);
             return;
         }
         if (!NativeHostBridge.isLoaded()) {
@@ -214,12 +268,14 @@ public class Arm64HostActivity extends Activity {
         }
         setButtonsEnabled(false);
         final boolean safeMode = Utils.getPrefs(0).getBoolean("zz_safe_mode", false);
+        playTitle.setText("ЗАГРУЗКА WEW CLIENT...");
         statusLine.setText(safeMode
                 ? "Запуск MCPE 1.1.5 (Безопасный режим)..."
-                : "Загрузка BlockLauncher + MCPE 1.1.5 (~3 сек)...");
+                : "Подготовка ARM64 JIT + PvP HUD (~3 сек)...");
         final String mcpeLibDir = McpeApkManager.getImportedLibDir(this).getAbsolutePath();
         final String mcpeApkPath = McpeApkManager.getImportedApkFile(this).getAbsolutePath();
-        HostLogManager.appendJavaLog(this, "User tapped Launch BlockLauncher (safeMode=" + safeMode + ")...");
+        HostLogManager.appendJavaLog(this, "User tapped PLAY WEW CLIENT (profile="
+                + pvpConfig.getActiveProfile() + ", safeMode=" + safeMode + ")...");
 
         new Thread(new Runnable() {
             @Override
@@ -242,7 +298,7 @@ public class Arm64HostActivity extends Activity {
                                     "Background bootMcpeRuntime FAILED: " + bootRes);
                             Toast.makeText(Arm64HostActivity.this,
                                     "Ошибка загрузки MCPE: " + bootRes, Toast.LENGTH_LONG).show();
-                            refreshStatusAndConsole();
+                            refreshDashboard();
                             return;
                         }
                         HostLogManager.appendJavaLog(Arm64HostActivity.this,
@@ -257,9 +313,41 @@ public class Arm64HostActivity extends Activity {
         }).start();
     }
 
+    public void onSelectProfileClick(View v) {
+        final String current = pvpConfig.getActiveProfile();
+        int checked = 0;
+        for (int i = 0; i < PvpConfig.PROFILES.length; i++) {
+            if (PvpConfig.PROFILES[i].equals(current)) {
+                checked = i;
+                break;
+            }
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Выберите PvP Профиль")
+                .setSingleChoiceItems(PvpConfig.PROFILES, checked, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        pvpConfig.setActiveProfile(PvpConfig.PROFILES[which]);
+                        Toast.makeText(Arm64HostActivity.this,
+                                "Профиль: " + PvpConfig.PROFILES[which], Toast.LENGTH_SHORT).show();
+                        refreshDashboard();
+                        dialog.dismiss();
+                    }
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    public void onManageTexturesClick(View v) {
+        try {
+            startActivity(new Intent(this, ManageTexturepacksActivity.class));
+        } catch (Exception e) {
+            Toast.makeText(this, "Ошибка открытия текстурпаков: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
     public void onManageScriptsClick(View v) {
-        Intent intent = new Intent(this, ManageScriptsActivity.class);
-        startActivity(intent);
+        startActivity(new Intent(this, ManageScriptsActivity.class));
     }
 
     public void onManagePatchesClick(View v) {
@@ -268,28 +356,91 @@ public class Arm64HostActivity extends Activity {
         startActivity(intent);
     }
 
-    public void onInstallDemoScriptClick(View v) {
+    public void onOpenLogsClick(View v) {
+        final String report = HostLogManager.buildFullReport(this, "");
+        ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(Color.parseColor("#0D1117"));
+        int p = PvpTheme.dp(this, 12);
+        sv.setPadding(p, p, p, p);
+        TextView tv = new TextView(this);
+        tv.setText(report);
+        tv.setTextColor(Color.parseColor("#E2E8F0"));
+        tv.setTextSize(10.5f);
+        tv.setTypeface(android.graphics.Typeface.MONOSPACE);
+        tv.setTextIsSelectable(true);
+        sv.addView(tv);
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("WEW CLIENT — Диагностика и логи")
+                .setView(sv)
+                .setPositiveButton("Скопировать лог", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (cm != null) {
+                            cm.setPrimaryClip(ClipData.newPlainText("WEW CLIENT Log", report));
+                            Toast.makeText(Arm64HostActivity.this,
+                                    "Полный лог скопирован!", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                })
+                .setNeutralButton("Очистить", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        HostLogManager.clearLogs(Arm64HostActivity.this);
+                        Toast.makeText(Arm64HostActivity.this, "Логи очищены", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
+    public void onQuickSettingsClick(View v) {
+        final boolean safeMode = Utils.getPrefs(0).getBoolean("zz_safe_mode", false);
+        String[] items = new String[]{
+                safeMode ? "Выключить Безопасный режим" : "Включить Безопасный режим (без модов)",
+                "Установить тест-скрипт ModPE (bl_arm64_test.js)",
+                "Сбросить позиции HUD (профиль " + pvpConfig.getActiveProfile() + ")",
+                "Выдать доступ к /sdcard"
+        };
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Настройки WEW CLIENT")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == 0) {
+                            Utils.getPrefs(0).edit().putBoolean("zz_safe_mode", !safeMode).apply();
+                            refreshDashboard();
+                        } else if (which == 1) {
+                            installDemoScript();
+                        } else if (which == 2) {
+                            pvpConfig.resetPositions();
+                            Toast.makeText(Arm64HostActivity.this,
+                                    "Позиции HUD сброшены!", Toast.LENGTH_SHORT).show();
+                        } else if (which == 3) {
+                            onRequestStoragePermClick(null);
+                        }
+                    }
+                })
+                .setNegativeButton("Закрыть", null)
+                .show();
+    }
+
+    private void installDemoScript() {
         try {
             File scriptsDir = getDir(ScriptManager.SCRIPTS_DIR, 0);
             if (!scriptsDir.exists()) scriptsDir.mkdirs();
             File demo = new File(scriptsDir, "bl_arm64_test.js");
-            String js = "// BlockLauncher 1.1.5 ARM64 Test Script\n"
+            String js = "// WEW CLIENT ModPE Test Script\n"
                     + "var blWelcomeTicks = -1;\n"
-                    + "function newLevel() {\n"
-                    + "    blWelcomeTicks = 30;\n"
-                    + "}\n"
+                    + "function newLevel() { blWelcomeTicks = 30; }\n"
                     + "function modTick() {\n"
-                    + "    if (blWelcomeTicks > 0) {\n"
-                    + "        blWelcomeTicks--;\n"
-                    + "    } else if (blWelcomeTicks == 0) {\n"
+                    + "    if (blWelcomeTicks > 0) { blWelcomeTicks--; }\n"
+                    + "    else if (blWelcomeTicks == 0) {\n"
                     + "        blWelcomeTicks = -1;\n"
-                    + "        clientMessage(\"\\u00a7a[BlockLauncher ARM64] ModPE JS работает!\");\n"
-                    + "        clientMessage(\"\\u00a7eТапни по блоку или напиши /sword в чате\");\n"
-                    + "        ModPE.showTipMessage(\"\\u00a7a[BlockLauncher ARM64] ModPE JS работает!\");\n"
+                    + "        clientMessage(\"\\u00a7b[WEW CLIENT] \\u00a7aModPE JS активен!\");\n"
+                    + "        ModPE.showTipMessage(\"\\u00a7bWEW CLIENT \\u00a7f| \\u00a7aModPE OK\");\n"
                     + "    }\n"
-                    + "}\n"
-                    + "function useItem(x, y, z, itemId, blockId, side) {\n"
-                    + "    ModPE.showTipMessage(\"\\u00a7bБлок ID=\" + blockId + \" (\" + x + \",\" + y + \",\" + z + \")\");\n"
                     + "}\n"
                     + "function procCmd(cmd) {\n"
                     + "    if (cmd == \"sword\") {\n"
@@ -305,12 +456,10 @@ public class Arm64HostActivity extends Activity {
             } else {
                 ScriptManager.setEnabledWithoutLoad(demo, true);
             }
-            HostLogManager.appendJavaLog(this, "Installed & enabled demo ModPE script: " + demo.getAbsolutePath());
-            Toast.makeText(this, "Тест-скрипт bl_arm64_test.js добавлен и включён!", Toast.LENGTH_LONG).show();
-            refreshStatusAndConsole();
+            Toast.makeText(this, "Тест-скрипт добавлен и включён!", Toast.LENGTH_SHORT).show();
+            refreshDashboard();
         } catch (Throwable t) {
-            HostLogManager.appendJavaLog(this, "Install demo script ERROR: " + t);
-            Toast.makeText(this, "Ошибка создания тест-скрипта: " + t.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Ошибка: " + t.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -321,26 +470,8 @@ public class Arm64HostActivity extends Activity {
         try {
             startActivityForResult(picker, REQUEST_PICK_MCPE_APK);
         } catch (Exception e) {
-            HostLogManager.appendJavaLog(this, "SAF picker failed: " + e);
             Toast.makeText(this, "Не удалось открыть выбор файла: " + e.getMessage(), Toast.LENGTH_LONG).show();
-            refreshStatusAndConsole();
         }
-    }
-
-    public void onCopyLogClick(View v) {
-        String text = HostLogManager.buildFullReport(this, "");
-        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("BlockLauncher ARM64 Log", text));
-            Toast.makeText(this, "Полный лог скопирован в буфер обмена!", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    public void onClearLogClick(View v) {
-        HostLogManager.clearLogs(this);
-        HostLogManager.appendJavaLog(this, "Logs cleared.");
-        refreshStatusAndConsole();
-        Toast.makeText(this, "Логи очищены.", Toast.LENGTH_SHORT).show();
     }
 
     @Override
@@ -349,14 +480,15 @@ public class Arm64HostActivity extends Activity {
         if (requestCode == REQUEST_PICK_MCPE_APK && resultCode == RESULT_OK && data != null && data.getData() != null) {
             final Uri uri = data.getData();
             setButtonsEnabled(false);
-            statusLine.setText("Импорт APK и распаковка 32-bit библиотек...");
+            playTitle.setText("ИМПОРТ APK...");
+            statusLine.setText("Распаковка библиотек MCPE 1.1.5...");
             HostLogManager.appendJavaLog(this, "Importing APK from URI: " + uri);
             new Thread(new Runnable() {
                 @Override
                 public void run() {
                     try {
                         final PackageInfo info = McpeApkManager.importApkFromUri(Arm64HostActivity.this, uri);
-                        final String ver = (info != null && info.versionName != null) ? info.versionName : "unknown";
+                        final String ver = (info != null && info.versionName != null) ? info.versionName : "1.1.5";
                         HostLogManager.appendJavaLog(Arm64HostActivity.this, "Imported MCPE APK successfully: " + ver);
                         runOnUiThread(new Runnable() {
                             @Override
@@ -364,7 +496,7 @@ public class Arm64HostActivity extends Activity {
                                 setButtonsEnabled(true);
                                 Toast.makeText(Arm64HostActivity.this,
                                         "MCPE " + ver + " импортирован!", Toast.LENGTH_LONG).show();
-                                refreshStatusAndConsole();
+                                refreshDashboard();
                             }
                         });
                     } catch (final Exception e) {
@@ -375,7 +507,7 @@ public class Arm64HostActivity extends Activity {
                                 setButtonsEnabled(true);
                                 Toast.makeText(Arm64HostActivity.this,
                                         "Ошибка импорта: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                                refreshStatusAndConsole();
+                                refreshDashboard();
                             }
                         });
                     }
@@ -386,10 +518,12 @@ public class Arm64HostActivity extends Activity {
 
     private void setButtonsEnabled(boolean enabled) {
         btnLaunchMcpe.setEnabled(enabled);
-        btnManageScripts.setEnabled(enabled);
-        btnManagePatches.setEnabled(enabled);
+        cardProfiles.setEnabled(enabled);
+        cardTextures.setEnabled(enabled);
+        cardScripts.setEnabled(enabled);
+        cardPatches.setEnabled(enabled);
         btnImport.setEnabled(enabled);
-        btnInstallDemo.setEnabled(enabled);
-        chkSafeMode.setEnabled(enabled);
+        btnLogs.setEnabled(enabled);
+        btnSettings.setEnabled(enabled);
     }
 }

@@ -12,6 +12,7 @@
 #include <android/native_window.h>
 
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -44,6 +45,12 @@ public:
 
     void SetHostActivity(ANativeActivity* activity64, uint32_t activity32_addr);
     ANativeActivity* HostActivity() const { return host_activity_; }
+
+    // WEW CLIENT native telemetry & synthetic input injection
+    int LiveCps() const;
+    int PeakCps() const;
+    void ResetPeakCps();
+    void QueueSyntheticKey(int32_t key_code, bool down);
 
     // 32-bit handle wrapping/unwrapping shared with EglGlesBridge and McpeRuntime
     uint32_t WrapWindow(ANativeWindow* win);
@@ -88,7 +95,14 @@ private:
         uint32_t guest_data = 0;
     };
 
+    struct SyntheticKey {
+        int32_t key_code = 0;
+        int32_t action = 0;
+    };
+
     static int HostLooperCallback(int fd, int events, void* raw_ctx);
+    void RecordTapNow();
+    bool FindSyntheticEvent(uint32_t handle, SyntheticKey* out) const;
 
     GuestMemory& memory_;
     ThunkRegistry& thunks_;
@@ -102,6 +116,7 @@ private:
     uint32_t next_asset_ = 0x62000001u;
     uint32_t next_dir_ = 0x62800001u;
     uint32_t next_event_ = 0x63000001u;
+    uint32_t next_synth_event_ = 0x63800001u;
     uint32_t next_queue_ = 0x64000001u;
     uint32_t next_looper_ = 0x65000001u;
     uint32_t next_cfg_ = 0x66000001u;
@@ -123,6 +138,16 @@ private:
     std::unordered_map<uint32_t, AConfiguration*> configs_;
     std::unordered_map<uint32_t, AAssetManager*> asset_mgrs_;
     std::vector<std::unique_ptr<LooperCbCtx>> looper_cbs_;
+
+    // Live CPS & synthetic key injection state
+    mutable std::mutex telemetry_mutex_;
+    mutable std::deque<int64_t> tap_times_ms_;
+    int peak_cps_ = 0;
+    ALooper* input_looper_ = nullptr;
+    int input_ident_ = -1;
+    uint32_t input_guest_data_ = 0;
+    std::deque<SyntheticKey> synth_keys_;
+    std::unordered_map<uint32_t, SyntheticKey> active_synth_events_;
 };
 
 }  // namespace blhost

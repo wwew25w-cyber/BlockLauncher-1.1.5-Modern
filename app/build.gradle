@@ -7,11 +7,11 @@ android {
     compileSdk 33
 
     defaultConfig {
-        applicationId "net.zhuoweizhang.mcpelauncher.modern"
+        applicationId "com.wew.client.mcpe115"
         minSdk 26
         targetSdk 33
-        versionCode 11527
-        versionName "1.16.5-arm64-v1.0"
+        versionCode 20001
+        versionName "WEW-1.0-stage1"
 
         ndk {
             abiFilters 'arm64-v8a'

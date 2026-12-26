@@ -4,10 +4,17 @@
 
 #include <algorithm>
 #include <cstring>
+#include <ctime>
 
 namespace blhost {
 
 namespace {
+
+inline int64_t MonotonicMs() {
+    struct timespec ts {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000LL + static_cast<int64_t>(ts.tv_nsec) / 1000000LL;
+}
 
 inline uint32_t FloatToBits(float f) {
     uint32_t u = 0;
@@ -23,6 +30,60 @@ inline uint32_t ReadStackArg(GuestCpu& cpu, uint32_t idx) {
 
 AndroidBridge::AndroidBridge(GuestMemory& memory, ThunkRegistry& thunks)
     : memory_(memory), thunks_(thunks) {}
+
+void AndroidBridge::RecordTapNow() {
+    int64_t now = MonotonicMs();
+    std::lock_guard<std::mutex> lk(telemetry_mutex_);
+    tap_times_ms_.push_back(now);
+    while (!tap_times_ms_.empty() && (now - tap_times_ms_.front()) > 1000LL) {
+        tap_times_ms_.pop_front();
+    }
+    int cur = static_cast<int>(tap_times_ms_.size());
+    if (cur > peak_cps_) peak_cps_ = cur;
+}
+
+int AndroidBridge::LiveCps() const {
+    int64_t now = MonotonicMs();
+    std::lock_guard<std::mutex> lk(telemetry_mutex_);
+    while (!tap_times_ms_.empty() && (now - tap_times_ms_.front()) > 1000LL) {
+        tap_times_ms_.pop_front();
+    }
+    return static_cast<int>(tap_times_ms_.size());
+}
+
+int AndroidBridge::PeakCps() const {
+    std::lock_guard<std::mutex> lk(telemetry_mutex_);
+    return peak_cps_;
+}
+
+void AndroidBridge::ResetPeakCps() {
+    std::lock_guard<std::mutex> lk(telemetry_mutex_);
+    peak_cps_ = 0;
+}
+
+void AndroidBridge::QueueSyntheticKey(int32_t key_code, bool down) {
+    ALooper* looper_to_wake = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(telemetry_mutex_);
+        synth_keys_.push_back(SyntheticKey{
+            key_code,
+            down ? AKEY_EVENT_ACTION_DOWN : AKEY_EVENT_ACTION_UP
+        });
+        looper_to_wake = input_looper_;
+    }
+    if (looper_to_wake) {
+        ::ALooper_wake(looper_to_wake);
+    }
+}
+
+bool AndroidBridge::FindSyntheticEvent(uint32_t handle, SyntheticKey* out) const {
+    if (handle < 0x63800000u || handle >= 0x64000000u) return false;
+    std::lock_guard<std::mutex> lk(telemetry_mutex_);
+    auto it = active_synth_events_.find(handle);
+    if (it == active_synth_events_.end()) return false;
+    if (out) *out = it->second;
+    return true;
+}
 
 AndroidBridge::~AndroidBridge() {
     std::lock_guard<std::mutex> lk(mutex_);
@@ -589,6 +650,16 @@ void AndroidBridge::RegisterThunks() {
         uint32_t out_fd_ptr = cpu.Regs()[1];
         uint32_t out_ev_ptr = cpu.Regs()[2];
         uint32_t out_data_ptr = cpu.Regs()[3];
+        {
+            std::lock_guard<std::mutex> lk(telemetry_mutex_);
+            if (!synth_keys_.empty() && input_ident_ >= 0) {
+                if (out_fd_ptr) memory_.Write32(out_fd_ptr, static_cast<uint32_t>(-1));
+                if (out_ev_ptr) memory_.Write32(out_ev_ptr, ALOOPER_EVENT_INPUT);
+                if (out_data_ptr) memory_.Write32(out_data_ptr, input_guest_data_);
+                cpu.Regs()[0] = static_cast<uint32_t>(input_ident_);
+                return true;
+            }
+        }
         int fd = -1;
         int events = 0;
         void* data64 = nullptr;
@@ -603,6 +674,16 @@ void AndroidBridge::RegisterThunks() {
                                        out_ev_ptr ? &events : nullptr,
                                        out_data_ptr ? &data64 : nullptr);
         } while (ident == ALOOPER_POLL_CALLBACK);
+        if (ident == ALOOPER_POLL_WAKE || ident == ALOOPER_POLL_TIMEOUT) {
+            std::lock_guard<std::mutex> lk(telemetry_mutex_);
+            if (!synth_keys_.empty() && input_ident_ >= 0) {
+                if (out_fd_ptr) memory_.Write32(out_fd_ptr, static_cast<uint32_t>(-1));
+                if (out_ev_ptr) memory_.Write32(out_ev_ptr, ALOOPER_EVENT_INPUT);
+                if (out_data_ptr) memory_.Write32(out_data_ptr, input_guest_data_);
+                cpu.Regs()[0] = static_cast<uint32_t>(input_ident_);
+                return true;
+            }
+        }
         uint32_t data32 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(data64));
         if (out_fd_ptr) memory_.Write32(out_fd_ptr, static_cast<uint32_t>(fd));
         if (out_ev_ptr) memory_.Write32(out_ev_ptr, static_cast<uint32_t>(events));
@@ -624,6 +705,12 @@ void AndroidBridge::RegisterThunks() {
         uint32_t guest_cb = cpu.Regs()[3];
         uint32_t guest_data = ReadStackArg(cpu, 0);
         if (!q || !looper) return true;
+        {
+            std::lock_guard<std::mutex> lk(telemetry_mutex_);
+            input_looper_ = looper;
+            input_ident_ = ident;
+            input_guest_data_ = guest_data;
+        }
         if (guest_cb == 0) {
             void* packed = reinterpret_cast<void*>(static_cast<uintptr_t>(guest_data));
             ::AInputQueue_attachLooper(q, looper, ident, nullptr, packed);
@@ -640,12 +727,31 @@ void AndroidBridge::RegisterThunks() {
     });
     thunks_.RegisterThunk("AInputQueue_detachLooper", [this](GuestCpu& cpu) {
         AInputQueue* q = UnwrapInputQueue(cpu.Regs()[0]);
+        {
+            std::lock_guard<std::mutex> lk(telemetry_mutex_);
+            input_looper_ = nullptr;
+            input_ident_ = -1;
+            input_guest_data_ = 0;
+        }
         if (q) ::AInputQueue_detachLooper(q);
         return true;
     });
     thunks_.RegisterThunk("AInputQueue_getEvent", [this](GuestCpu& cpu) {
         AInputQueue* q = UnwrapInputQueue(cpu.Regs()[0]);
         uint32_t out_ev_ptr = cpu.Regs()[1];
+        {
+            std::lock_guard<std::mutex> lk(telemetry_mutex_);
+            if (!synth_keys_.empty()) {
+                SyntheticKey sk = synth_keys_.front();
+                synth_keys_.pop_front();
+                uint32_t h = next_synth_event_++;
+                if (next_synth_event_ >= 0x63FFFF00u) next_synth_event_ = 0x63800001u;
+                active_synth_events_[h] = sk;
+                if (out_ev_ptr) memory_.Write32(out_ev_ptr, h);
+                cpu.Regs()[0] = 0u;
+                return true;
+            }
+        }
         if (!q) {
             cpu.Regs()[0] = static_cast<uint32_t>(-1);
             return true;
@@ -653,6 +759,12 @@ void AndroidBridge::RegisterThunks() {
         AInputEvent* ev = nullptr;
         int32_t r = ::AInputQueue_getEvent(q, &ev);
         if (r >= 0 && ev && out_ev_ptr) {
+            if (::AInputEvent_getType(ev) == AINPUT_EVENT_TYPE_MOTION) {
+                int action = ::AMotionEvent_getAction(ev) & AMOTION_EVENT_ACTION_MASK;
+                if (action == AMOTION_EVENT_ACTION_DOWN || action == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+                    RecordTapNow();
+                }
+            }
             memory_.Write32(out_ev_ptr, WrapInputEvent(ev));
         } else if (out_ev_ptr) {
             memory_.Write32(out_ev_ptr, 0);
@@ -661,8 +773,13 @@ void AndroidBridge::RegisterThunks() {
         return true;
     });
     thunks_.RegisterThunk("AInputQueue_preDispatchEvent", [this](GuestCpu& cpu) {
+        uint32_t ev_h = cpu.Regs()[1];
+        if (FindSyntheticEvent(ev_h, nullptr)) {
+            cpu.Regs()[0] = 0u;
+            return true;
+        }
         AInputQueue* q = UnwrapInputQueue(cpu.Regs()[0]);
-        AInputEvent* ev = UnwrapInputEvent(cpu.Regs()[1]);
+        AInputEvent* ev = UnwrapInputEvent(ev_h);
         cpu.Regs()[0] = (q && ev) ? static_cast<uint32_t>(::AInputQueue_preDispatchEvent(q, ev)) : 0u;
         return true;
     });
@@ -670,6 +787,11 @@ void AndroidBridge::RegisterThunks() {
         AInputQueue* q = UnwrapInputQueue(cpu.Regs()[0]);
         uint32_t ev_h = cpu.Regs()[1];
         int handled = static_cast<int>(cpu.Regs()[2]);
+        if (ev_h >= 0x63800000u && ev_h < 0x64000000u) {
+            std::lock_guard<std::mutex> lk(telemetry_mutex_);
+            active_synth_events_.erase(ev_h);
+            return true;
+        }
         AInputEvent* ev = UnwrapInputEvent(ev_h);
         if (q && ev) {
             ::AInputQueue_finishEvent(q, ev, handled);
@@ -679,37 +801,70 @@ void AndroidBridge::RegisterThunks() {
     });
 
     thunks_.RegisterThunk("AInputEvent_getType", [this](GuestCpu& cpu) {
-        AInputEvent* ev = UnwrapInputEvent(cpu.Regs()[0]);
+        uint32_t ev_h = cpu.Regs()[0];
+        if (FindSyntheticEvent(ev_h, nullptr)) {
+            cpu.Regs()[0] = static_cast<uint32_t>(AINPUT_EVENT_TYPE_KEY);
+            return true;
+        }
+        AInputEvent* ev = UnwrapInputEvent(ev_h);
         cpu.Regs()[0] = ev ? static_cast<uint32_t>(::AInputEvent_getType(ev)) : 0u;
         return true;
     });
     thunks_.RegisterThunk("AInputEvent_getDeviceId", [this](GuestCpu& cpu) {
-        AInputEvent* ev = UnwrapInputEvent(cpu.Regs()[0]);
+        uint32_t ev_h = cpu.Regs()[0];
+        if (FindSyntheticEvent(ev_h, nullptr)) {
+            cpu.Regs()[0] = 1u;
+            return true;
+        }
+        AInputEvent* ev = UnwrapInputEvent(ev_h);
         cpu.Regs()[0] = ev ? static_cast<uint32_t>(::AInputEvent_getDeviceId(ev)) : 0u;
         return true;
     });
     thunks_.RegisterThunk("AInputEvent_getSource", [this](GuestCpu& cpu) {
-        AInputEvent* ev = UnwrapInputEvent(cpu.Regs()[0]);
+        uint32_t ev_h = cpu.Regs()[0];
+        if (FindSyntheticEvent(ev_h, nullptr)) {
+            cpu.Regs()[0] = static_cast<uint32_t>(AINPUT_SOURCE_KEYBOARD);
+            return true;
+        }
+        AInputEvent* ev = UnwrapInputEvent(ev_h);
         cpu.Regs()[0] = ev ? static_cast<uint32_t>(::AInputEvent_getSource(ev)) : 0u;
         return true;
     });
 
     thunks_.RegisterThunk("AKeyEvent_getAction", [this](GuestCpu& cpu) {
+        SyntheticKey sk{};
+        if (FindSyntheticEvent(cpu.Regs()[0], &sk)) {
+            cpu.Regs()[0] = static_cast<uint32_t>(sk.action);
+            return true;
+        }
         AInputEvent* ev = UnwrapInputEvent(cpu.Regs()[0]);
         cpu.Regs()[0] = ev ? static_cast<uint32_t>(::AKeyEvent_getAction(ev)) : 0u;
         return true;
     });
     thunks_.RegisterThunk("AKeyEvent_getKeyCode", [this](GuestCpu& cpu) {
+        SyntheticKey sk{};
+        if (FindSyntheticEvent(cpu.Regs()[0], &sk)) {
+            cpu.Regs()[0] = static_cast<uint32_t>(sk.key_code);
+            return true;
+        }
         AInputEvent* ev = UnwrapInputEvent(cpu.Regs()[0]);
         cpu.Regs()[0] = ev ? static_cast<uint32_t>(::AKeyEvent_getKeyCode(ev)) : 0u;
         return true;
     });
     thunks_.RegisterThunk("AKeyEvent_getMetaState", [this](GuestCpu& cpu) {
+        if (FindSyntheticEvent(cpu.Regs()[0], nullptr)) {
+            cpu.Regs()[0] = 0u;
+            return true;
+        }
         AInputEvent* ev = UnwrapInputEvent(cpu.Regs()[0]);
         cpu.Regs()[0] = ev ? static_cast<uint32_t>(::AKeyEvent_getMetaState(ev)) : 0u;
         return true;
     });
     thunks_.RegisterThunk("AKeyEvent_getRepeatCount", [this](GuestCpu& cpu) {
+        if (FindSyntheticEvent(cpu.Regs()[0], nullptr)) {
+            cpu.Regs()[0] = 0u;
+            return true;
+        }
         AInputEvent* ev = UnwrapInputEvent(cpu.Regs()[0]);
         cpu.Regs()[0] = ev ? static_cast<uint32_t>(::AKeyEvent_getRepeatCount(ev)) : 0u;
         return true;

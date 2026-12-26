@@ -7,6 +7,7 @@
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -32,6 +33,7 @@ public:
     uint32_t FindProcAddress(const std::string& name);
 
     uint64_t SwapCount() const { return swap_count_; }
+    int LiveFps() const { return live_fps_.load(std::memory_order_relaxed); }
 
 private:
     struct MappedBufferInfo {
@@ -59,6 +61,9 @@ private:
     std::unordered_map<std::string, uint32_t> gl_trampolines_;
     std::unordered_map<uint32_t, MappedBufferInfo> mapped_buffers_;
     uint64_t swap_count_ = 0;
+    uint64_t fps_window_start_ns_ = 0;
+    uint32_t fps_window_frames_ = 0;
+    std::atomic<int> live_fps_{0};
 };
 
 }  // namespace blhost
