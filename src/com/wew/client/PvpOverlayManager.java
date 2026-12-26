@@ -3,20 +3,25 @@ package com.wew.client;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.os.BatteryManager;
+import android.os.Build;
 import android.os.Handler;
+import android.os.IBinder;
 import android.os.Looper;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import net.zhuoweizhang.mcpelauncher.host.HostLogManager;
 import net.zhuoweizhang.mcpelauncher.host.NativeHostBridge;
 
 import java.text.SimpleDateFormat;
@@ -26,35 +31,54 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * In-game PvP HUD, Touch Action Buttons (F5, ZOOM, SPRINT, WEW), Custom Crosshair,
- * Variant B Touch Modal, and 1-finger Move HUD drag editor attached to LauncherActivity.
+ * In-game PvP HUD, Touch Action Buttons (WEW, F5, ZOOM, SPR), Custom Crosshair,
+ * Variant B Touch Modal, and 1-finger Move HUD editor rendered ABOVE NativeActivity's
+ * EGL surface via Android WindowManager sub-windows (TYPE_APPLICATION_PANEL, zero special perms).
  */
 public final class PvpOverlayManager {
 
-    private static final class WidgetEntry {
+    private static final class HudEntry {
         final String id;
         final View view;
         final float defX;
         final float defY;
-        final boolean isTouchButton;
 
-        WidgetEntry(String id, View view, float defX, float defY, boolean isTouchButton) {
+        HudEntry(String id, View view, float defX, float defY) {
             this.id = id;
             this.view = view;
             this.defX = defX;
             this.defY = defY;
-            this.isTouchButton = isTouchButton;
+        }
+    }
+
+    private static final class ButtonWindowEntry {
+        final String id;
+        final TextView view;
+        final float defX;
+        final float defY;
+        final WindowManager.LayoutParams lp;
+        boolean added = false;
+
+        ButtonWindowEntry(String id, TextView view, float defX, float defY, WindowManager.LayoutParams lp) {
+            this.id = id;
+            this.view = view;
+            this.defX = defX;
+            this.defY = defY;
+            this.lp = lp;
         }
     }
 
     private final Activity activity;
+    private final WindowManager wm;
     private final PvpConfig config;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
 
-    private FrameLayout overlayRoot;
+    // Layer 1: Fullscreen non-touchable HUD + Crosshair sub-window (becomes touchable only in Move HUD mode)
+    private FrameLayout hudRoot;
+    private WindowManager.LayoutParams hudWindowLp;
+    private boolean hudWindowAdded = false;
     private CrosshairView crosshairView;
-    private PvpTouchModal touchModal;
     private LinearLayout moveModeBanner;
 
     private TextView hudFps;
@@ -63,12 +87,19 @@ public final class PvpOverlayManager {
     private TextView hudArmor;
     private TextView hudClock;
 
+    // Layer 2: Individual compact touchable sub-windows for each floating button
     private TextView btnWew;
     private TextView btnF5;
     private TextView btnZoom;
     private TextView btnSprint;
 
-    private final Map<String, WidgetEntry> widgets = new LinkedHashMap<String, WidgetEntry>();
+    private final Map<String, HudEntry> hudWidgets = new LinkedHashMap<String, HudEntry>();
+    private final Map<String, ButtonWindowEntry> buttonWindows = new LinkedHashMap<String, ButtonWindowEntry>();
+
+    // Layer 3: Variant B Touch Modal sub-window (only attached while open)
+    private PvpTouchModal touchModal;
+    private WindowManager.LayoutParams modalWindowLp;
+    private boolean modalWindowAdded = false;
 
     private boolean attached = false;
     private boolean running = false;
@@ -87,109 +118,164 @@ public final class PvpOverlayManager {
 
     public PvpOverlayManager(Activity activity) {
         this.activity = activity;
+        this.wm = (WindowManager) activity.getSystemService(Context.WINDOW_SERVICE);
         this.config = new PvpConfig(activity);
     }
 
+    private WindowManager.LayoutParams makeSubWindowLp(IBinder token, int w, int h, int flags) {
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                w, h,
+                WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+                flags,
+                PixelFormat.TRANSLUCENT);
+        lp.token = token;
+        lp.gravity = Gravity.TOP | Gravity.LEFT;
+        if (Build.VERSION.SDK_INT >= 28) {
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        return lp;
+    }
+
     public void attach() {
-        if (attached) return;
-        attached = true;
+        if (attached || activity.isFinishing() || activity.isDestroyed()) return;
+        View decor = activity.getWindow() != null ? activity.getWindow().getDecorView() : null;
+        IBinder token = decor != null ? decor.getWindowToken() : null;
+        if (token == null) {
+            // Activity window token not ready yet — retry shortly on UI thread
+            uiHandler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    if (!attached && !activity.isFinishing() && !activity.isDestroyed()) {
+                        attach();
+                    }
+                }
+            }, 150);
+            return;
+        }
 
-        overlayRoot = new FrameLayout(activity);
-        overlayRoot.setClickable(false);
-        overlayRoot.setFocusable(false);
+        try {
+            attached = true;
 
-        // 1. Center Crosshair (bottom-most overlay layer, non-touchable)
-        crosshairView = new CrosshairView(activity);
-        overlayRoot.addView(crosshairView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            // --- Layer 1: Fullscreen HUD + Crosshair sub-window ---
+            hudRoot = new FrameLayout(activity);
+            hudRoot.setClickable(false);
+            hudRoot.setFocusable(false);
 
-        // 2. HUD Pills (top zones, cleanly out of the way of D-pad & hotbar)
-        hudFps = makeHudPill("FPS: 0");
-        hudCps = makeHudPill("CPS: 0");
-        hudCoords = makeHudPill("XYZ: 0 / 0 / 0");
-        hudArmor = makeHudPill("H:-- C:-- L:-- B:--");
-        hudClock = makeHudPill("00:00  100%");
+            crosshairView = new CrosshairView(activity);
+            hudRoot.addView(crosshairView, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        registerWidget("fps", hudFps, 0.015f, 0.02f, false);
-        registerWidget("cps", hudCps, 0.145f, 0.02f, false);
-        registerWidget("coords", hudCoords, 0.015f, 0.11f, false);
-        registerWidget("armor", hudArmor, 0.69f, 0.02f, false);
-        registerWidget("clock", hudClock, 0.855f, 0.02f, false);
+            hudFps = makeHudPill("FPS 0");
+            hudCps = makeHudPill("CPS 0");
+            hudCoords = makeHudPill("XYZ 0 0 0");
+            hudArmor = makeHudPill("H:-- C:-- L:-- B:--");
+            hudClock = makeHudPill("00:00  100%");
 
-        // 3. Mobile Touch Action Buttons (for 2-4 finger claw gameplay)
-        btnWew = new TextView(activity);
-        btnWew.setText("WEW");
-        btnWew.setTextColor(PvpTheme.ACCENT_CYAN);
-        btnWew.setTextSize(12f);
-        btnWew.setTypeface(Typeface.DEFAULT_BOLD);
-        btnWew.setGravity(Gravity.CENTER);
-        btnWew.setPadding(PvpTheme.dp(activity, 12), PvpTheme.dp(activity, 7),
-                PvpTheme.dp(activity, 12), PvpTheme.dp(activity, 7));
+            registerHudWidget("fps", hudFps, 0.015f, 0.025f);
+            registerHudWidget("cps", hudCps, 0.135f, 0.025f);
+            registerHudWidget("coords", hudCoords, 0.015f, 0.12f);
+            registerHudWidget("armor", hudArmor, 0.67f, 0.025f);
+            registerHudWidget("clock", hudClock, 0.86f, 0.025f);
 
-        btnF5 = makeCircleActionButton("F5");
-        btnZoom = makeCircleActionButton("ZOOM");
-        btnSprint = makeCircleActionButton("SPR");
+            moveModeBanner = buildMoveHudBanner();
+            moveModeBanner.setVisibility(View.GONE);
+            FrameLayout.LayoutParams bannerLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            bannerLp.topMargin = PvpTheme.dp(activity, 10);
+            hudRoot.addView(moveModeBanner, bannerLp);
 
-        registerWidget("btn_wew", btnWew, 0.56f, 0.02f, true);
-        registerWidget("btn_f5", btnF5, 0.02f, 0.24f, true);
-        registerWidget("btn_zoom", btnZoom, 0.02f, 0.41f, true);
-        registerWidget("btn_sprint", btnSprint, 0.02f, 0.58f, true);
+            int hudFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+            hudWindowLp = makeSubWindowLp(
+                    token,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    hudFlags);
+            wm.addView(hudRoot, hudWindowLp);
+            hudWindowAdded = true;
 
-        wireButtonActions();
+            // --- Layer 2: Floating Touch Action Button Sub-Windows ---
+            btnWew = new TextView(activity);
+            btnWew.setText("WEW");
+            btnWew.setTextColor(PvpTheme.ACCENT_CYAN);
+            btnWew.setTextSize(12.5f);
+            btnWew.setTypeface(Typeface.DEFAULT_BOLD);
+            btnWew.setGravity(Gravity.CENTER);
+            btnWew.setPadding(PvpTheme.dp(activity, 13), PvpTheme.dp(activity, 7),
+                    PvpTheme.dp(activity, 13), PvpTheme.dp(activity, 7));
 
-        // 4. Move HUD Mode Top Banner
-        moveModeBanner = buildMoveHudBanner();
-        moveModeBanner.setVisibility(View.GONE);
-        FrameLayout.LayoutParams bannerLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        bannerLp.topMargin = PvpTheme.dp(activity, 10);
-        overlayRoot.addView(moveModeBanner, bannerLp);
+            btnF5 = makeCircleActionButton("F5");
+            btnZoom = makeCircleActionButton("ZOOM");
+            btnSprint = makeCircleActionButton("SPR");
 
-        // 5. Variant B Touch Modal (top-most layer)
-        touchModal = new PvpTouchModal(activity, config, new PvpTouchModal.Callbacks() {
-            @Override
-            public void onConfigChanged() {
-                applyConfig();
-            }
+            registerButtonWindow(token, "btn_wew", btnWew, 0.55f, 0.025f, false);
+            registerButtonWindow(token, "btn_f5", btnF5, 0.02f, 0.24f, true);
+            registerButtonWindow(token, "btn_zoom", btnZoom, 0.02f, 0.41f, true);
+            registerButtonWindow(token, "btn_sprint", btnSprint, 0.02f, 0.58f, true);
 
-            @Override
-            public void onEnterMoveHud() {
-                setMoveHudMode(true);
-            }
+            wireButtonActions();
 
-            @Override
-            public void onClosed() {
-                applyConfig();
-            }
-        });
-        overlayRoot.addView(touchModal.getRootView(), new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            // --- Layer 3: Variant B Touch Modal (created now, attached only when opened) ---
+            touchModal = new PvpTouchModal(activity, config, new PvpTouchModal.Callbacks() {
+                @Override
+                public void onConfigChanged() {
+                    applyConfig();
+                }
 
-        activity.addContentView(overlayRoot, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                @Override
+                public void onEnterMoveHud() {
+                    closeModalWindow();
+                    setMoveHudMode(true);
+                }
 
-        overlayRoot.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-            @Override
-            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int orr, int ob) {
-                if ((r - l) != (orr - ol) || (b - t) != (ob - ot)) {
+                @Override
+                public void onClosed() {
+                    closeModalWindow();
+                    applyConfig();
+                }
+            });
+            modalWindowLp = makeSubWindowLp(
+                    token,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+
+            hudRoot.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+                @Override
+                public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int orr, int ob) {
+                    if ((r - l) != (orr - ol) || (b - t) != (ob - ot)) {
+                        positionAllWidgets();
+                    }
+                }
+            });
+
+            applyConfig();
+            hudRoot.post(new Runnable() {
+                @Override
+                public void run() {
                     positionAllWidgets();
                 }
-            }
-        });
+            });
 
-        applyConfig();
-        overlayRoot.post(new Runnable() {
-            @Override
-            public void run() {
-                positionAllWidgets();
-            }
-        });
+            HostLogManager.appendJavaLog(activity,
+                    "[WEW-HUD] Sub-windows attached above NativeActivity surface (profile="
+                            + config.getActiveProfile() + ")");
+        } catch (Throwable t) {
+            attached = false;
+            HostLogManager.appendJavaLog(activity, "[WEW-HUD] attach FAILED: " + t);
+        }
     }
 
     public void onResume() {
         running = true;
-        applyConfig();
+        if (attached) {
+            applyConfig();
+        }
         uiHandler.removeCallbacks(refreshTick);
         uiHandler.post(refreshTick);
     }
@@ -205,14 +291,43 @@ public final class PvpOverlayManager {
             sprintActive = false;
             NativeHostBridge.injectKeySafe(KeyEvent.KEYCODE_CTRL_LEFT, false);
         }
+        closeModalWindow();
     }
 
     public void onDestroy() {
         onPause();
-        if (overlayRoot != null && overlayRoot.getParent() instanceof ViewGroup) {
-            ((ViewGroup) overlayRoot.getParent()).removeView(overlayRoot);
+        for (ButtonWindowEntry b : buttonWindows.values()) {
+            if (b.added) {
+                try { wm.removeViewImmediate(b.view); } catch (Throwable ignored) {}
+                b.added = false;
+            }
+        }
+        buttonWindows.clear();
+        if (hudWindowAdded && hudRoot != null) {
+            try { wm.removeViewImmediate(hudRoot); } catch (Throwable ignored) {}
+            hudWindowAdded = false;
         }
         attached = false;
+    }
+
+    private void openModalWindow() {
+        if (!attached || modalWindowAdded || touchModal == null) return;
+        try {
+            touchModal.show();
+            wm.addView(touchModal.getRootView(), modalWindowLp);
+            modalWindowAdded = true;
+        } catch (Throwable t) {
+            HostLogManager.appendJavaLog(activity, "[WEW-HUD] openModal FAILED: " + t);
+        }
+    }
+
+    private void closeModalWindow() {
+        if (!modalWindowAdded || touchModal == null) return;
+        try {
+            wm.removeViewImmediate(touchModal.getRootView());
+        } catch (Throwable ignored) {
+        }
+        modalWindowAdded = false;
     }
 
     private TextView makeHudPill(String initial) {
@@ -237,13 +352,31 @@ public final class PvpOverlayManager {
         return tv;
     }
 
-    private void registerWidget(String id, View view, float defX, float defY, boolean isTouchButton) {
-        WidgetEntry entry = new WidgetEntry(id, view, defX, defY, isTouchButton);
-        widgets.put(id, entry);
+    private void registerHudWidget(String id, View view, float defX, float defY) {
+        hudWidgets.put(id, new HudEntry(id, view, defX, defY));
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.LEFT);
-        overlayRoot.addView(view, lp);
+        hudRoot.addView(view, lp);
+    }
+
+    private void registerButtonWindow(IBinder token, String id, TextView view,
+                                      float defX, float defY, boolean isCircle) {
+        int sizePx = isCircle ? PvpTheme.dp(activity, config.getTouchButtonSizeDp())
+                : WindowManager.LayoutParams.WRAP_CONTENT;
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        WindowManager.LayoutParams lp = makeSubWindowLp(token, sizePx, sizePx, flags);
+        int sw = getScreenWidth();
+        int sh = getScreenHeight();
+        lp.x = Math.round(config.getPosX(id, defX) * sw);
+        lp.y = Math.round(config.getPosY(id, defY) * sh);
+
+        ButtonWindowEntry entry = new ButtonWindowEntry(id, view, defX, defY, lp);
+        buttonWindows.put(id, entry);
+        wm.addView(view, lp);
+        entry.added = true;
     }
 
     private LinearLayout buildMoveHudBanner() {
@@ -308,7 +441,18 @@ public final class PvpOverlayManager {
 
     private void setMoveHudMode(boolean enable) {
         moveHudMode = enable;
-        moveModeBanner.setVisibility(enable ? View.VISIBLE : View.GONE);
+        if (moveModeBanner != null) {
+            moveModeBanner.setVisibility(enable ? View.VISIBLE : View.GONE);
+        }
+        // Toggle FLAG_NOT_TOUCHABLE on the fullscreen HUD sub-window so HUD pills can be dragged
+        if (hudWindowAdded && hudWindowLp != null) {
+            if (enable) {
+                hudWindowLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            } else {
+                hudWindowLp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            }
+            try { wm.updateViewLayout(hudRoot, hudWindowLp); } catch (Throwable ignored) {}
+        }
         applyConfig();
         positionAllWidgets();
     }
@@ -326,11 +470,6 @@ public final class PvpOverlayManager {
         hudArmor.setVisibility((config.isHudArmor() && (PvpGameState.inWorld || moveHudMode))
                 ? View.VISIBLE : View.GONE);
 
-        btnF5.setVisibility(config.isF5ButtonEnabled() ? View.VISIBLE : View.GONE);
-        btnZoom.setVisibility(config.isZoomButtonEnabled() ? View.VISIBLE : View.GONE);
-        btnSprint.setVisibility(config.isSprintButtonEnabled() ? View.VISIBLE : View.GONE);
-        btnWew.setVisibility(View.VISIBLE);
-
         int btnPx = PvpTheme.dp(activity, config.getTouchButtonSizeDp());
         float alpha = Math.max(0.35f, Math.min(1.0f, config.getTouchButtonOpacityPct() / 100f));
 
@@ -339,58 +478,77 @@ public final class PvpOverlayManager {
             pill.setAlpha(moveHudMode ? 1.0f : 0.92f);
         }
 
-        btnWew.setBackground(PvpTheme.makeWewBadgeBg(activity, moveHudMode));
-        btnWew.setAlpha(moveHudMode ? 1.0f : Math.max(0.65f, alpha));
-
-        updateCircleButtonStyle(btnF5, btnPx, false, alpha);
-        updateCircleButtonStyle(btnZoom, btnPx, zoomActive, alpha);
-        updateCircleButtonStyle(btnSprint, btnPx, sprintActive, alpha);
-
-        // Attach/detach drag handlers for HUD pills cleanly so gameplay touches pass through
-        for (final WidgetEntry entry : widgets.values()) {
-            if (!entry.isTouchButton) {
-                if (moveHudMode) {
-                    entry.view.setClickable(true);
-                    entry.view.setOnTouchListener(makeDragListener(entry, null));
-                } else {
-                    entry.view.setClickable(false);
-                    entry.view.setOnTouchListener(null);
-                }
+        // Update HUD pill drag listeners
+        for (final HudEntry entry : hudWidgets.values()) {
+            if (moveHudMode) {
+                entry.view.setClickable(true);
+                entry.view.setOnTouchListener(makeHudDragListener(entry));
+            } else {
+                entry.view.setClickable(false);
+                entry.view.setOnTouchListener(null);
             }
         }
+
+        // Update Button sub-windows visibility, size, and style
+        setButtonWindowVisible("btn_wew", true);
+        btnWew.setBackground(PvpTheme.makeWewBadgeBg(activity, moveHudMode));
+        btnWew.setAlpha(moveHudMode ? 1.0f : Math.max(0.68f, alpha));
+
+        setButtonWindowVisible("btn_f5", config.isF5ButtonEnabled());
+        updateCircleButtonWindow("btn_f5", btnPx, false, alpha);
+
+        setButtonWindowVisible("btn_zoom", config.isZoomButtonEnabled());
+        updateCircleButtonWindow("btn_zoom", btnPx, zoomActive, alpha);
+
+        setButtonWindowVisible("btn_sprint", config.isSprintButtonEnabled());
+        updateCircleButtonWindow("btn_sprint", btnPx, sprintActive, alpha);
 
         syncFovToEngine();
         updateLiveHudText();
     }
 
-    private void updateCircleButtonStyle(TextView btn, int sizePx, boolean active, float alpha) {
-        ViewGroup.LayoutParams lp = btn.getLayoutParams();
-        if (lp != null && (lp.width != sizePx || lp.height != sizePx)) {
-            lp.width = sizePx;
-            lp.height = sizePx;
-            btn.setLayoutParams(lp);
+    private void setButtonWindowVisible(String id, boolean visible) {
+        ButtonWindowEntry b = buttonWindows.get(id);
+        if (b == null) return;
+        b.view.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (b.added) {
+            if (visible) {
+                b.lp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            } else {
+                b.lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            }
+            try { wm.updateViewLayout(b.view, b.lp); } catch (Throwable ignored) {}
         }
-        btn.setBackground(PvpTheme.makeCircleButtonBg(activity, active, moveHudMode));
-        btn.setTextColor(active ? Color.parseColor("#FFFFFF") : PvpTheme.TEXT_PRIMARY);
-        btn.setAlpha(moveHudMode ? 1.0f : alpha);
+    }
+
+    private void updateCircleButtonWindow(String id, int sizePx, boolean active, float alpha) {
+        ButtonWindowEntry b = buttonWindows.get(id);
+        if (b == null) return;
+        b.view.setBackground(PvpTheme.makeCircleButtonBg(activity, active, moveHudMode));
+        b.view.setTextColor(active ? Color.parseColor("#FFFFFF") : PvpTheme.TEXT_PRIMARY);
+        b.view.setAlpha(moveHudMode ? 1.0f : alpha);
+        if (b.added && (b.lp.width != sizePx || b.lp.height != sizePx)) {
+            b.lp.width = sizePx;
+            b.lp.height = sizePx;
+            try { wm.updateViewLayout(b.view, b.lp); } catch (Throwable ignored) {}
+        }
     }
 
     private void wireButtonActions() {
-        btnWew.setOnTouchListener(makeDragListener(widgets.get("btn_wew"), new Runnable() {
+        btnWew.setOnTouchListener(makeButtonWindowTouchListener(buttonWindows.get("btn_wew"), new Runnable() {
             @Override
             public void run() {
-                if (touchModal.isShowing()) {
-                    touchModal.hide();
+                if (modalWindowAdded) {
+                    closeModalWindow();
                 } else {
-                    touchModal.show();
+                    openModalWindow();
                 }
             }
         }));
 
-        btnF5.setOnTouchListener(makeDragListener(widgets.get("btn_f5"), new Runnable() {
+        btnF5.setOnTouchListener(makeButtonWindowTouchListener(buttonWindows.get("btn_f5"), new Runnable() {
             @Override
             public void run() {
-                // Inject real Android KEYCODE_F5 (135) directly into MCPE AInputQueue
                 NativeHostBridge.injectKeySafe(KeyEvent.KEYCODE_F5, true);
                 uiHandler.postDelayed(new Runnable() {
                     @Override
@@ -401,7 +559,7 @@ public final class PvpOverlayManager {
             }
         }));
 
-        btnSprint.setOnTouchListener(makeDragListener(widgets.get("btn_sprint"), new Runnable() {
+        btnSprint.setOnTouchListener(makeButtonWindowTouchListener(buttonWindows.get("btn_sprint"), new Runnable() {
             @Override
             public void run() {
                 sprintActive = !sprintActive;
@@ -410,36 +568,49 @@ public final class PvpOverlayManager {
             }
         }));
 
-        // ZOOM supports both Hold mode and Toggle mode cleanly, plus drag in Move HUD mode
-        final WidgetEntry zoomEntry = widgets.get("btn_zoom");
+        final ButtonWindowEntry zoomEntry = buttonWindows.get("btn_zoom");
         btnZoom.setOnTouchListener(new View.OnTouchListener() {
-            private float downRawX, downRawY, startX, startY;
+            private float downRawX, downRawY;
+            private int startX, startY;
             private boolean dragged = false;
 
             @Override
             public boolean onTouch(View v, MotionEvent ev) {
+                int act = ev.getActionMasked();
                 if (moveHudMode) {
-                    return handleDragEvent(zoomEntry, v, ev);
+                    if (act == MotionEvent.ACTION_DOWN) {
+                        downRawX = ev.getRawX();
+                        downRawY = ev.getRawY();
+                        startX = zoomEntry.lp.x;
+                        startY = zoomEntry.lp.y;
+                        dragged = false;
+                        return true;
+                    } else if (act == MotionEvent.ACTION_MOVE) {
+                        float dx = ev.getRawX() - downRawX;
+                        float dy = ev.getRawY() - downRawY;
+                        if (Math.abs(dx) > 6 || Math.abs(dy) > 6) dragged = true;
+                        moveButtonWindow(zoomEntry, Math.round(startX + dx), Math.round(startY + dy));
+                        return true;
+                    } else if (act == MotionEvent.ACTION_UP && dragged) {
+                        saveButtonWindowPos(zoomEntry);
+                        return true;
+                    }
+                    return true;
                 }
-                int action = ev.getActionMasked();
-                if (action == MotionEvent.ACTION_DOWN) {
-                    downRawX = ev.getRawX();
-                    downRawY = ev.getRawY();
-                    startX = v.getX();
-                    startY = v.getY();
-                    dragged = false;
+
+                if (act == MotionEvent.ACTION_DOWN) {
                     if (config.isZoomHoldMode()) {
                         zoomActive = true;
                         syncFovToEngine();
                         applyConfig();
                     }
                     return true;
-                } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
                     if (config.isZoomHoldMode()) {
                         zoomActive = false;
                         syncFovToEngine();
                         applyConfig();
-                    } else if (action == MotionEvent.ACTION_UP) {
+                    } else if (act == MotionEvent.ACTION_UP) {
                         zoomActive = !zoomActive;
                         syncFovToEngine();
                         applyConfig();
@@ -448,32 +619,48 @@ public final class PvpOverlayManager {
                 }
                 return true;
             }
+        });
+    }
 
-            private boolean handleDragEvent(WidgetEntry e, View v, MotionEvent ev) {
+    private View.OnTouchListener makeButtonWindowTouchListener(final ButtonWindowEntry entry, final Runnable onTap) {
+        return new View.OnTouchListener() {
+            private float downRawX, downRawY;
+            private int startX, startY;
+            private boolean moved = false;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
                 int act = ev.getActionMasked();
                 if (act == MotionEvent.ACTION_DOWN) {
                     downRawX = ev.getRawX();
                     downRawY = ev.getRawY();
-                    startX = v.getX();
-                    startY = v.getY();
-                    dragged = false;
+                    startX = entry.lp.x;
+                    startY = entry.lp.y;
+                    moved = false;
                     return true;
                 } else if (act == MotionEvent.ACTION_MOVE) {
+                    if (!moveHudMode) return true;
                     float dx = ev.getRawX() - downRawX;
                     float dy = ev.getRawY() - downRawY;
-                    if (Math.abs(dx) > 6 || Math.abs(dy) > 6) dragged = true;
-                    moveWidgetPixels(e, startX + dx, startY + dy);
+                    if (Math.abs(dx) > 6 || Math.abs(dy) > 6) moved = true;
+                    if (moved) {
+                        moveButtonWindow(entry, Math.round(startX + dx), Math.round(startY + dy));
+                    }
                     return true;
-                } else if (act == MotionEvent.ACTION_UP && dragged) {
-                    saveWidgetPos(e);
+                } else if (act == MotionEvent.ACTION_UP) {
+                    if (moveHudMode) {
+                        if (moved) saveButtonWindowPos(entry);
+                    } else if (onTap != null) {
+                        onTap.run();
+                    }
                     return true;
                 }
                 return true;
             }
-        });
+        };
     }
 
-    private View.OnTouchListener makeDragListener(final WidgetEntry entry, final Runnable onTap) {
+    private View.OnTouchListener makeHudDragListener(final HudEntry entry) {
         return new View.OnTouchListener() {
             private float downRawX, downRawY, startX, startY;
             private boolean moved = false;
@@ -489,19 +676,21 @@ public final class PvpOverlayManager {
                     moved = false;
                     return true;
                 } else if (act == MotionEvent.ACTION_MOVE) {
-                    if (!moveHudMode) return true;
                     float dx = ev.getRawX() - downRawX;
                     float dy = ev.getRawY() - downRawY;
                     if (Math.abs(dx) > 6 || Math.abs(dy) > 6) moved = true;
-                    if (moved) {
-                        moveWidgetPixels(entry, startX + dx, startY + dy);
-                    }
+                    int pw = getScreenWidth();
+                    int ph = getScreenHeight();
+                    float maxX = Math.max(0f, pw - v.getWidth());
+                    float maxY = Math.max(0f, ph - v.getHeight());
+                    v.setX(Math.max(0f, Math.min(maxX, startX + dx)));
+                    v.setY(Math.max(0f, Math.min(maxY, startY + dy)));
                     return true;
-                } else if (act == MotionEvent.ACTION_UP) {
-                    if (moveHudMode) {
-                        if (moved) saveWidgetPos(entry);
-                    } else if (onTap != null) {
-                        onTap.run();
+                } else if (act == MotionEvent.ACTION_UP && moved) {
+                    int pw = getScreenWidth();
+                    int ph = getScreenHeight();
+                    if (pw > 0 && ph > 0) {
+                        config.setPos(entry.id, v.getX() / pw, v.getY() / ph);
                     }
                     return true;
                 }
@@ -510,41 +699,52 @@ public final class PvpOverlayManager {
         };
     }
 
-    private void moveWidgetPixels(WidgetEntry entry, float targetX, float targetY) {
-        int pw = overlayRoot.getWidth();
-        int ph = overlayRoot.getHeight();
-        if (pw <= 0 || ph <= 0) return;
-        float maxX = Math.max(0f, pw - entry.view.getWidth());
-        float maxY = Math.max(0f, ph - entry.view.getHeight());
-        entry.view.setX(Math.max(0f, Math.min(maxX, targetX)));
-        entry.view.setY(Math.max(0f, Math.min(maxY, targetY)));
+    private void moveButtonWindow(ButtonWindowEntry entry, int targetX, int targetY) {
+        if (!entry.added) return;
+        int sw = getScreenWidth();
+        int sh = getScreenHeight();
+        int maxX = Math.max(0, sw - Math.max(entry.view.getWidth(), 40));
+        int maxY = Math.max(0, sh - Math.max(entry.view.getHeight(), 40));
+        entry.lp.x = Math.max(0, Math.min(maxX, targetX));
+        entry.lp.y = Math.max(0, Math.min(maxY, targetY));
+        try { wm.updateViewLayout(entry.view, entry.lp); } catch (Throwable ignored) {}
     }
 
-    private void saveWidgetPos(WidgetEntry entry) {
-        int pw = overlayRoot.getWidth();
-        int ph = overlayRoot.getHeight();
-        if (pw <= 0 || ph <= 0) return;
-        config.setPos(entry.id, entry.view.getX() / pw, entry.view.getY() / ph);
+    private void saveButtonWindowPos(ButtonWindowEntry entry) {
+        int sw = getScreenWidth();
+        int sh = getScreenHeight();
+        if (sw > 0 && sh > 0) {
+            config.setPos(entry.id, entry.lp.x / (float) sw, entry.lp.y / (float) sh);
+        }
+    }
+
+    private int getScreenWidth() {
+        int w = (hudRoot != null) ? hudRoot.getWidth() : 0;
+        return w > 0 ? w : activity.getResources().getDisplayMetrics().widthPixels;
+    }
+
+    private int getScreenHeight() {
+        int h = (hudRoot != null) ? hudRoot.getHeight() : 0;
+        return h > 0 ? h : activity.getResources().getDisplayMetrics().heightPixels;
     }
 
     private void positionAllWidgets() {
-        int pw = overlayRoot.getWidth();
-        int ph = overlayRoot.getHeight();
-        if (pw <= 0 || ph <= 0) {
-            pw = activity.getResources().getDisplayMetrics().widthPixels;
-            ph = activity.getResources().getDisplayMetrics().heightPixels;
-        }
-        for (WidgetEntry entry : widgets.values()) {
-            float fx = config.getPosX(entry.id, entry.defX);
-            float fy = config.getPosY(entry.id, entry.defY);
-            float x = fx * pw;
-            float y = fy * ph;
+        int pw = getScreenWidth();
+        int ph = getScreenHeight();
+        for (HudEntry entry : hudWidgets.values()) {
+            float x = config.getPosX(entry.id, entry.defX) * pw;
+            float y = config.getPosY(entry.id, entry.defY) * ph;
             int w = entry.view.getWidth();
             int h = entry.view.getHeight();
             if (w > 0) x = Math.min(x, Math.max(0f, pw - w));
             if (h > 0) y = Math.min(y, Math.max(0f, ph - h));
             entry.view.setX(Math.max(0f, x));
             entry.view.setY(Math.max(0f, y));
+        }
+        for (ButtonWindowEntry b : buttonWindows.values()) {
+            int x = Math.round(config.getPosX(b.id, b.defX) * pw);
+            int y = Math.round(config.getPosY(b.id, b.defY) * ph);
+            moveButtonWindow(b, x, y);
         }
     }
 
